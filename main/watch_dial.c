@@ -358,10 +358,12 @@ static void draw_baked_signature(uint16_t *fb, int ox, int oy, const pbr_materia
 }
 
 // ============================================================================
-// 2. Iconic 12 o'clock Concave Spun-Metal Museum Sun Dot (PBR + Anisotropic Lathe)
+// 2. Iconic 12 o'clock Smooth Concave Mirror Museum Sun Dot
+//    Exact factory proportion: r = 31.5 px (13.6% of R), centered at cy - 176 px
+//    Smooth shallow concave hemisphere — NO heavy outer bevel ring!
 // ============================================================================
 
-#define SUN_SPR_SZ 52
+#define SUN_SPR_SZ 68
 static uint16_t s_sun_spr[SUN_SPR_SZ * SUN_SPR_SZ];
 static bool     s_sun_valid = false;
 static int      s_sun_fin = -1;
@@ -396,7 +398,7 @@ static void draw_museum_sun_dot(uint16_t *fb, float cx, float cy, float rad,
         s_sun_ly = ly;
         s_sun_dim = dim;
 
-        float light_ang = atan2f(ly, lx) + 0.55f;
+        float light_ang = atan2f(ly, lx) + 0.45f;
         float half = (float)SUN_SPR_SZ * 0.5f;
 
         for (int j = 0; j < SUN_SPR_SZ; j++) {
@@ -410,23 +412,22 @@ static void draw_museum_sun_dot(uint16_t *fb, float cx, float cy, float rad,
                     continue;
                 }
                 float u = clampf(d / rad, 0.0f, 1.0f);
-                // Authentic concave spun bowl + narrow turned outer lip bevel (u > 0.86)
-                float slope = (u > 0.86f) ? (0.48f * (u - 0.86f) / 0.14f) : (-0.58f * u);
+                // Smooth, continuous shallow concave spherical dish (no bulky lip bevel!)
+                // Upper inner wall tilts downward catching dark horizon; lower inner wall tilts upward catching studio light!
+                float slope = -0.72f * u;
                 float inv_d = (d > 1e-4f) ? (1.0f / d) : 0.0f;
                 float nx = dx * inv_d * slope;
                 float ny = dy * inv_d * slope;
-                float nz = sqrtf(fmaxf(0.08f, 1.0f - nx * nx - ny * ny));
+                float nz = sqrtf(fmaxf(0.10f, 1.0f - nx * nx - ny * ny));
 
-                // Radial lathe-turned anisotropic bowtie reflection + micro concentric grooves!
+                // Ultra-subtle satin radial sheen (no distracting heavy grooves)
                 float ang = atan2f(dy, dx);
-                float bowtie = 0.28f * cosf(2.0f * (ang - light_ang)) * (0.20f + 0.80f * u);
-                float groove = 0.055f * sinf(d * 2.8f);
-                float aniso = bowtie + groove;
+                float aniso = 0.14f * cosf(2.0f * (ang - light_ang)) * (0.25f + 0.75f * u);
 
-                // Subtle razor rim glint on outer chamfer (especially classy on Black Slate!)
-                if (u > 0.88f) {
-                    float lip_w = 1.0f - fabsf(u - 0.94f) / 0.08f;
-                    if (lip_w > 0.0f) aniso += lip_w * 0.45f;
+                // Whisper-thin 1px crisp machined outer rim edge (just enough to define the disc)
+                if (u > 0.94f) {
+                    float rim_w = (u - 0.94f) / 0.06f;
+                    aniso += rim_w * (fin_id == WATCH_FINISH_STEALTH ? 0.22f : 0.14f);
                 }
 
                 float lr, lg, lb;
@@ -454,7 +455,7 @@ static void draw_museum_sun_dot(uint16_t *fb, float cx, float cy, float rad,
 }
 
 // ============================================================================
-// 3. Sculpted Faceted Dauphine Hand (True 3D Bevel Normals + Studio PBR!)
+// 3. Pure Two-Plane Faceted Dauphine Hands (Clean Sharp Center Crease, NO White Line!)
 // ============================================================================
 
 static void draw_dauphine_hand(uint16_t *fb, float cx, float cy, float angle_rad,
@@ -480,25 +481,18 @@ static void draw_dauphine_hand(uint16_t *fb, float cx, float cy, float angle_rad
     if (y0 < 0) y0 = 0;
     if (y1 >= WATCH_H) y1 = WATCH_H - 1;
 
-    // Exact 3D normals of Left Bevel (-40 deg), Center Ridge (0 deg), Right Bevel (+40 deg)!
-    // Evaluated ONCE per hand -> full Cook-Torrance PBR at 35+ FPS!
-    const float bevel_s = 0.643f; // sin(40 deg)
-    const float bevel_c = 0.766f;
-    float l_r, l_g, l_b;   // Left facet linear radiance
-    float r_r, r_g, r_b;   // Right facet linear radiance
-    float c_r, c_g, c_b;   // Center diamond-cut ridge radiance
+    // Two pure mirror-polished Dauphine planes meeting cleanly at the center crease (w = 0):
+    // NO artificial glowing white stripe, NO bright border halo!
+    const float bevel_s = 0.54f; // 33 deg sculpted Swiss Dauphine bevel
+    const float bevel_c = 0.842f;
+    float l_r, l_g, l_b;   // Left flat facet
+    float r_r, r_g, r_b;   // Right flat facet
     eval_pbr_surface(-rx * bevel_s, -ry * bevel_s, bevel_c, lx, ly, 0.0f, m, dim, &l_r, &l_g, &l_b);
     eval_pbr_surface( rx * bevel_s,  ry * bevel_s, bevel_c, lx, ly, 0.0f, m, dim, &r_r, &r_g, &r_b);
-    eval_pbr_surface( 0.0f,          0.0f,         1.0f,    lx, ly, 0.22f, m, dim, &c_r, &c_g, &c_b);
-
-    // Subtle grazing outer-edge chamfer glint (catches studio light on both sides!)
-    float e_r = (c_r + l_r + r_r) * 0.42f;
-    float e_g = (c_g + l_g + r_g) * 0.42f;
-    float e_b = (c_b + l_b + r_b) * 0.42f;
 
     float inv_n_fwd  = 1.0f / sqrtf(1.0f + (half_w / len)  * (half_w / len));
     float inv_n_back = 1.0f / sqrtf(1.0f + (half_w / tail) * (half_w / tail));
-    const float tip_w = 0.72f;
+    const float tip_w = 0.55f;
 
     for (int y = y0; y <= y1; y++) {
         uint16_t *row = fb + y * WATCH_W;
@@ -530,28 +524,15 @@ static void draw_dauphine_hand(uint16_t *fb, float cx, float cy, float angle_rad
             }
 
             float cov = clampf(0.5f - sd, 0.0f, 1.0f);
-            // Smooth 1.0px diamond ridge transition between left & right physical facets
-            float ft = clampf(0.5f + w * 0.90f, 0.0f, 1.0f);
+            // Crisp sub-pixel 1px crease right where left & right flat planes meet (ZERO white line!)
+            float ft = clampf(0.5f + w * 1.15f, 0.0f, 1.0f);
             float lr = l_r + (r_r - l_r) * ft;
             float lg = l_g + (r_g - l_g) * ft;
             float lb = l_b + (r_b - l_b) * ft;
 
-            // Fine longitudinal reflection taper along blade
-            float lgrad = 1.0f + 0.12f * (s / len);
+            // Gentle longitudinal reflection taper along the blade
+            float lgrad = 0.94f + 0.14f * (s / len);
             lr *= lgrad; lg *= lgrad; lb *= lgrad;
-
-            // Razor diamond-cut ridge micro-highlight right along w = 0
-            if (aw < 1.15f) {
-                float rk = (1.0f - aw / 1.15f) * 0.42f;
-                lr = lr * (1.0f - rk) + c_r * rk;
-                lg = lg * (1.0f - rk) + c_g * rk;
-                lb = lb * (1.0f - rk) + c_b * rk;
-            }
-            // Subtle outer edge chamfer catchlight (keeps Black Slate bevel crisp!)
-            if (sd > -1.35f && sd < 0.0f) {
-                float ek = (1.0f + sd / 1.35f) * 0.30f;
-                lr += e_r * ek; lg += e_g * ek; lb += e_b * ek;
-            }
 
             uint8_t rr = linear_to_oled_u8(lr);
             uint8_t gg = linear_to_oled_u8(lg);
@@ -616,7 +597,8 @@ static void draw_second_hand(uint16_t *fb, float cx, float cy, float angle_rad,
 
 static void draw_center_pinion(uint16_t *fb, float cx, float cy, const pbr_material_t *m,
                                int fin_id, float lx, float ly, bool eco_8col, float dim) {
-    const float rad = 9.0f;
+    // Authentic Movado flush minimal center pin (rad = 4.2 px so Dauphine tails stay sharp!)
+    const float rad = 4.2f;
     int x0 = (int)(cx - rad - 2.0f), x1 = (int)(cx + rad + 2.0f);
     int y0 = (int)(cy - rad - 2.0f), y1 = (int)(cy + rad + 2.0f);
     for (int y = y0; y <= y1; y++) {
@@ -633,18 +615,17 @@ static void draw_center_pinion(uint16_t *fb, float cx, float cy, const pbr_mater
                 continue;
             }
             float cov = clampf(rad - d + 0.5f, 0.0f, 1.0f);
-            if (d < 2.2f) {
-                float jc = clampf(2.2f - d, 0.0f, 1.0f);
+            if (d < 1.6f) {
+                float jc = clampf(1.6f - d, 0.0f, 1.0f);
                 if (fin_id == WATCH_FINISH_STEALTH) {
-                    // Authentic steel arbor pinpoint inside dark slate PVD cap
-                    row[x] = blend565_sw(row[x], (uint8_t)(138.0f * dim),
-                                         (uint8_t)(142.0f * dim), (uint8_t)(150.0f * dim), jc);
+                    row[x] = blend565_sw(row[x], (uint8_t)(124.0f * dim),
+                                         (uint8_t)(128.0f * dim), (uint8_t)(136.0f * dim), jc);
                 } else {
-                    row[x] = blend565_sw(row[x], 18, 16, 14, jc);
+                    row[x] = blend565_sw(row[x], 24, 22, 20, jc);
                 }
             } else {
-                float nx = (dx / rad) * 0.65f, ny = (dy / rad) * 0.65f;
-                float nz = sqrtf(fmaxf(0.12f, 1.0f - nx * nx - ny * ny));
+                float nx = (dx / rad) * 0.55f, ny = (dy / rad) * 0.55f;
+                float nz = sqrtf(fmaxf(0.18f, 1.0f - nx * nx - ny * ny));
                 float lr, lg, lb;
                 eval_pbr_surface(nx, ny, nz, lx, ly, 0.0f, m, dim, &lr, &lg, &lb);
                 row[x] = blend565_sw(row[x], linear_to_oled_u8(lr),
@@ -801,8 +782,8 @@ void watch_dial_render(const watch_view_t *v, uint16_t *fb) {
         }
     }
 
-    // 3. The Iconic 12 o'clock Concave Spun-Metal Museum Sun Dot
-    draw_museum_sun_dot(fb, cx, cy - 166.0f, 22.0f, m, (int)fin, lx, ly, v->eco_8col_active, dim);
+    // 3. The Iconic 12 o'clock Concave Mirror Museum Sun Dot (exact Movado Classic proportion!)
+    draw_museum_sun_dot(fb, cx, cy - 175.0f, 30.5f, m, (int)fin, lx, ly, v->eco_8col_active, dim);
 
     // 4. Exact hand angles (clockwise from 12 o'clock)
     float sec_f  = v->awake ? ((float)v->sec + clampf(v->subsec, 0.0f, 0.999f)) : 0.0f;
@@ -813,9 +794,9 @@ void watch_dial_render(const watch_view_t *v, uint16_t *fb) {
     float ang_min  = min_f  * (2.0f * (float)M_PI / 60.0f);
     float ang_sec  = sec_f  * (2.0f * (float)M_PI / 60.0f);
 
-    // 5. Sculpted Faceted Dauphine Hour & Minute Hands (True 3D Bevel PBR!)
-    draw_dauphine_hand(fb, cx, cy, ang_hour, 122.0f, 24.0f, 11.5f, m, lx, ly, v->eco_8col_active, dim);
-    draw_dauphine_hand(fb, cx, cy, ang_min,  184.0f, 28.0f,  9.0f, m, lx, ly, v->eco_8col_active, dim);
+    // 5. Sculpted Two-Plane Dauphine Hour & Minute Hands (exact Movado Classic geometry!)
+    draw_dauphine_hand(fb, cx, cy, ang_hour, 126.0f, 26.0f, 10.6f, m, lx, ly, v->eco_8col_active, dim);
+    draw_dauphine_hand(fb, cx, cy, ang_min,  184.0f, 27.0f,  8.6f, m, lx, ly, v->eco_8col_active, dim);
 
     // 6. Whisper-Thin Sweep Second Hand (Awake Only!)
     if (v->awake && !v->eco_8col_active) {

@@ -80,17 +80,17 @@ def draw_curved_word(canvas: Image.Image, text: str, font_path: str, font_px: fl
 def main():
     hi = Image.new("L", (SW, SH), 0)
 
-    # Match real Movado Museum Classic bottom-rim proportions (from reference photo):
-    #   MOVADO: centered at 6 o'clock, subtle flared humanist caps (~14.2 px tall at 466px dial)
-    #   SWISS:  left arc (~-19.5 deg), clean sans (~9.2 px tall)
-    #   MADE:   right arc (~+19.2 deg), clean sans (~9.2 px tall)
-    R_ARC = 208.0
-    draw_curved_word(hi, "MOVADO", MARCELLUS_TTF, font_px=15.6, r_arc_px=R_ARC,
-                     center_deg=0.0, track_extra_px=3.0, intensity=1.00)
-    draw_curved_word(hi, "SWISS", SANS_TTF, font_px=9.6, r_arc_px=R_ARC + 2.6,
-                     center_deg=-21.0, track_extra_px=1.6, intensity=0.82)
-    draw_curved_word(hi, "MADE", SANS_TTF, font_px=9.6, r_arc_px=R_ARC + 2.6,
-                     center_deg=+20.6, track_extra_px=1.6, intensity=0.82)
+    # Exact factory Movado Museum Classic bottom-rim proportions measured from reference photo:
+    #   r_arc = 93.8% of dial radius (~217.5 px on R=232 AMOLED)
+    #   MOVADO: ~13.2 px tall in Marcellus (flared humanist display)
+    #   SWISS / MADE: ~8.0 px tall in Noto Sans Medium along the exact same rim arc
+    R_ARC = 217.5
+    draw_curved_word(hi, "MOVADO", MARCELLUS_TTF, font_px=13.4, r_arc_px=R_ARC,
+                     center_deg=0.0, track_extra_px=2.4, intensity=1.00)
+    draw_curved_word(hi, "SWISS", SANS_TTF, font_px=8.2, r_arc_px=R_ARC + 2.0,
+                     center_deg=-18.8, track_extra_px=1.2, intensity=0.82)
+    draw_curved_word(hi, "MADE", SANS_TTF, font_px=8.2, r_arc_px=R_ARC + 2.0,
+                     center_deg=+18.4, track_extra_px=1.2, intensity=0.82)
 
     # High-quality 4x Lanczos downsample to native 466x466
     lo = hi.resize((W, H), resample=Image.LANCZOS)
