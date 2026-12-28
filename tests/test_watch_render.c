@@ -111,9 +111,9 @@ int main(void) {
     save_png("tests/out/01_gold_awake.png", fb);
 
     v.finish = WATCH_FINISH_PLATINUM;
-    v.show_peek = true;
+    v.show_peek = false;
     watch_dial_render(&v, fb);
-    report_oled_fill("02 Platinum + Date Peek", fb);
+    report_oled_fill("02 Platinum 950 (Awake)", fb);
     save_png("tests/out/02_platinum_peek.png", fb);
 
     v.finish = WATCH_FINISH_ROSE;
