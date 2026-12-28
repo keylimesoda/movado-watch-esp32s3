@@ -3,6 +3,7 @@ idf_component_register(
         "main.c"
         "watch_board.c"
         "watch_dial.c"
+        "watch_nav.c"
         "watch_ntp.c"
     INCLUDE_DIRS "."
     REQUIRES

@@ -124,21 +124,27 @@ static void IRAM_ATTR touch_isr(void *arg) {
     s_touch_irq = true;
 }
 
-// Non-resetting CST9217 packet reader: Waveshare's stock driver hard-resets the
-// touch chip on any busy I2C NACK, which broke the start of swipes! This clean
-// reader matches Playground's proven driver and NEVER hard-resets mid-gesture.
+// Proven CST9217 packet reader matching Playground's rock-solid driver:
+//   - 3 retries with required 2ms CST9217 settle delay between TX (0xD000) and RX (15 bytes)
+//   - NO bogus register writes, and NEVER hard-resets the chip on a busy I2C cycle!
 static esp_err_t cst9217_read_safe(esp_lcd_touch_handle_t tp) {
     uint8_t data[15] = {0};
     uint8_t reg_lo = 0x00;
-    esp_err_t ret = esp_lcd_panel_io_tx_param(tp->io, 0xD0, &reg_lo, 1);
-    if (ret != ESP_OK) return ret;
-    ret = esp_lcd_panel_io_rx_param(tp->io, -1, data, sizeof(data));
-    if (ret != ESP_OK) return ret;
-    if (data[6] != 0xAB) return ESP_ERR_INVALID_RESPONSE;
+    esp_err_t ret = ESP_FAIL;
 
-    // Acknowledge read to CST9217 so INT releases cleanly
-    uint8_t ack = 0xAB;
-    esp_lcd_panel_io_tx_param(tp->io, 0xD0, &ack, 1);
+    for (int retry = 0; retry < 3; retry++) {
+        ret = esp_lcd_panel_io_tx_param(tp->io, 0xD0, &reg_lo, 1);
+        if (ret != ESP_OK) {
+            vTaskDelay(pdMS_TO_TICKS(2));
+            continue;
+        }
+        vTaskDelay(pdMS_TO_TICKS(2));
+        ret = esp_lcd_panel_io_rx_param(tp->io, -1, data, sizeof(data));
+        if (ret == ESP_OK) break;
+        vTaskDelay(pdMS_TO_TICKS(2));
+    }
+    if (ret != ESP_OK) return ESP_FAIL;
+    if (data[6] != 0xAB) return ESP_ERR_INVALID_RESPONSE;
 
     uint8_t pts = data[5] & 0x7F;
     if (pts > 1) pts = 1;

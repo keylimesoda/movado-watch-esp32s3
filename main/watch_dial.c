@@ -358,13 +358,13 @@ static void draw_baked_signature(uint16_t *fb, int ox, int oy, const pbr_materia
 }
 
 // ============================================================================
-// 2. Iconic 12 o'clock Brushed-Satin Shallow Concave Museum Sun Dot
-//    Exact factory proportion (verified across both Movado references):
-//    r = 32.0 px (13.8% of R), centered at cy - 181 px (~19 px clean top gap)
-//    Shallow satin brushed metal disc — NO puffy marble/sphere highlight!
+// 2. Iconic 12 o'clock Concave Polished Mirror Museum Sun Dot
+//    Sized to real 1.75" Movado Museum pocket/desk timepiece proportion:
+//    r = 25.5 px (11.0% of R, 20% trimmer than 32 px), centered at cy - 177 px
+//    True concave polished dish catching crisp upper/lower crescent reflections!
 // ============================================================================
 
-#define SUN_SPR_SZ 70
+#define SUN_SPR_SZ 58
 static uint16_t s_sun_spr[SUN_SPR_SZ * SUN_SPR_SZ];
 static bool     s_sun_valid = false;
 static int      s_sun_fin = -1;
@@ -400,6 +400,9 @@ static void draw_museum_sun_dot(uint16_t *fb, float cx, float cy, float rad,
         s_sun_dim = dim;
 
         float half = (float)SUN_SPR_SZ * 0.5f;
+        // Slightly crisper roughness for the mirror-polished concave Sun Dot dish
+        pbr_material_t dish_m = *m;
+        dish_m.roughness = (fin_id == WATCH_FINISH_STEALTH) ? 0.30f : fmaxf(0.11f, m->roughness * 0.72f);
 
         for (int j = 0; j < SUN_SPR_SZ; j++) {
             float dy = (float)j - half + 0.5f;
@@ -412,28 +415,26 @@ static void draw_museum_sun_dot(uint16_t *fb, float cx, float cy, float rad,
                     continue;
                 }
                 float u = clampf(d / rad, 0.0f, 1.0f);
-                // Ultra-shallow brushed-satin concave metal disc (NOT a round 3D marble!)
-                // Gentle -0.22 curvature gives broad, flat-coin horological satin reflection
-                float slope = -0.22f * u;
+                // Authentic polished concave bowl curvature (gentle center, curving smoothly toward rim)
+                // Because concave normals invert (+dy reflects upward, -dy reflects downward),
+                // the dish naturally forms an authentic dark-upper / bright-lower jewel reflection!
+                float slope = -0.52f * (u * (0.65f + 0.35f * u));
                 float inv_d = (d > 1e-4f) ? (1.0f / d) : 0.0f;
                 float nx = dx * inv_d * slope;
                 float ny = dy * inv_d * slope;
-                float nz = sqrtf(fmaxf(0.20f, 1.0f - nx * nx - ny * ny));
+                float nz = sqrtf(fmaxf(0.15f, 1.0f - nx * nx - ny * ny));
 
-                // Fine vertical satin brushed-metal micro-grain (just like real Movado Museum disc!)
-                float grain = 0.038f * sinf(dx * 3.1f + 0.7f * sinf(dx * 1.3f))
-                            + 0.022f * sinf(dx * 5.7f);
-                // Broad gentle top-to-bottom studio falloff (tilts cleanly with wrist IMU!)
-                float band = 0.20f * ((dy / rad) * (0.65f - 0.5f * ly) + (dx / rad) * (0.35f * lx));
-                float aniso = grain + band;
+                // Delicate spun-metal radial shimmer (subtle, zero harsh stripes!)
+                float ang = atan2f(dy, dx);
+                float aniso = 0.08f * cosf(2.0f * ang) * u;
 
-                // Subtle 1px machined perimeter definition on ultra-dark Black Slate
-                if (fin_id == WATCH_FINISH_STEALTH && u > 0.93f) {
-                    aniso += ((u - 0.93f) / 0.07f) * 0.20f;
+                // Whisper-thin hairline edge glint so Black Slate stays defined against #000000
+                if (u > 0.92f) {
+                    aniso += ((u - 0.92f) / 0.08f) * (fin_id == WATCH_FINISH_STEALTH ? 0.24f : 0.10f);
                 }
 
                 float lr, lg, lb;
-                eval_pbr_surface(nx, ny, nz, lx, ly, aniso, m, dim, &lr, &lg, &lb);
+                eval_pbr_surface(nx, ny, nz, lx, ly, aniso, &dish_m, dim, &lr, &lg, &lb);
                 uint8_t rr = (uint8_t)((float)linear_to_oled_u8(lr) * cov);
                 uint8_t gg = (uint8_t)((float)linear_to_oled_u8(lg) * cov);
                 uint8_t bb = (uint8_t)((float)linear_to_oled_u8(lb) * cov);
@@ -784,8 +785,8 @@ void watch_dial_render(const watch_view_t *v, uint16_t *fb) {
         }
     }
 
-    // 3. The Iconic 12 o'clock Brushed-Satin Museum Sun Dot (exact 0.140 / 0.780 Movado ratio!)
-    draw_museum_sun_dot(fb, cx, cy - 181.0f, 32.0f, m, (int)fin, lx, ly, v->eco_8col_active, dim);
+    // 3. The Iconic 12 o'clock Concave Polished Museum Sun Dot (25.5 px radius @ cy - 177 px)
+    draw_museum_sun_dot(fb, cx, cy - 177.0f, 25.5f, m, (int)fin, lx, ly, v->eco_8col_active, dim);
 
     // 4. Exact hand angles (clockwise from 12 o'clock)
     float sec_f  = v->awake ? ((float)v->sec + clampf(v->subsec, 0.0f, 0.999f)) : 0.0f;
