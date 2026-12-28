@@ -1,32 +1,31 @@
-# Movado Museum Watch — Ultra-Low-Power PBR AMOLED Timepiece for ESP32-S3
+# Movado Museum Watch
 
 <p align="center">
-  <img src="https://img.shields.io/badge/MCU-ESP32--S3%20(Xtensa%20LX7%20160MHz)-E7352C?style=for-the-badge&logo=espressif&logoColor=white" alt="ESP32-S3" />
-  <img src="https://img.shields.io/badge/Board-Waveshare%20ESP32--S3--Touch--AMOLED--1.75C-0A66C2?style=for-the-badge" alt="Waveshare ESP32-S3-Touch-AMOLED-1.75C" />
-  <img src="https://img.shields.io/badge/Display-CO5300%20466%C3%97466%20AMOLED%20(0x39%20AOD)-111111?style=for-the-badge" alt="CO5300 466x466 AMOLED" />
-  <img src="https://img.shields.io/badge/Touch-CST9217%20Swipe%20%2B%20Wake%20IRQ-2E7D32?style=for-the-badge" alt="CST9217 Touch" />
-  <img src="https://img.shields.io/badge/Optics-Exact%20(n%2Ck)%20Fresnel%20%2B%20Khronos%20PBR-6A1B9A?style=for-the-badge" alt="Physically-Based Metals" />
-  <img src="https://img.shields.io/badge/Power-ESP32%20Light%20Sleep%20%2B%20CO5300%20Static%20GRAM-D84315?style=for-the-badge" alt="Ultra-Low Power" />
-  <img src="https://img.shields.io/badge/Framework-ESP--IDF%20v5.5%20(C)-007ACC?style=for-the-badge" alt="ESP-IDF v5.5" />
+  <img src="docs/media/01_gold_awake.png" width="23%" alt="18K Yellow Gold" />
+  <img src="docs/media/02_platinum_peek.png" width="23%" alt="Platinum 950" />
+  <img src="docs/media/05_rose_gold.png" width="23%" alt="5N Swiss Rose Gold" />
+  <img src="docs/media/06_stealth.png" width="23%" alt="Matte Blackboard Slate" />
 </p>
 
 <p align="center">
-  An ultra-low-power <strong>Movado Museum Classic</strong> fine timepiece engineered in bare-metal C for the circular 1.75" AMOLED <strong>Waveshare ESP32-S3-Touch-AMOLED-1.75C</strong> — featuring a pure <code>#000000</code> lacquer dial (<strong>~96% OLED pixels off</strong>), physically-based horological materials evaluated with exact Johnson &amp; Christy conductor Fresnel <code>(n, k)</code> at narrowband AMOLED emitter wavelengths (<code>630 / 532 / 465 nm</code>), Khronos PBR Neutral tone mapping, 4&times;4 Bayer RGB565 dithering, 4&times; Lanczos curved rim typography (<code>SWISS MOVADO MADE</code>), a silky <strong>~38 FPS Spring Drive</strong> sweeping second hand, and a 2-stage <strong>ESP32-S3 Light Sleep + CO5300 Hardware <code>0x39</code> Eco 8-Color</strong> always-on power cascade.
+  An ultra-low-power <strong>Movado Museum Classic</strong> timepiece in bare-metal C for the circular 1.75" AMOLED <strong>Waveshare ESP32-S3-Touch-AMOLED-1.75C</strong> — pure <code>#000000</code> lacquer dial (~96% OLED pixels off), physically-based <code>(n, k)</code> Fresnel metals &amp; Oren-Nayar Blackboard Slate, 4&times; Lanczos curved rim typography, ~38 FPS Spring Drive sweep, and 2-stage ESP32-S3 Light Sleep + CO5300 <code>0x39</code> Eco 8-Color AOD.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/ESP32--S3-160MHz-111111?style=flat-square&logo=espressif&logoColor=white" alt="ESP32-S3" />
+  <img src="https://img.shields.io/badge/Waveshare-AMOLED--1.75C%20(CO5300)-111111?style=flat-square" alt="Waveshare 1.75C" />
+  <img src="https://img.shields.io/badge/ESP--IDF-v5.5%20(C)-111111?style=flat-square" alt="ESP-IDF v5.5" />
 </p>
 
 > Part of the **Waveshare 1.75C 5-Slot Multiboot Suite** ([waveshare-175c-multiboot](https://github.com/keylimesoda/waveshare-175c-multiboot)) alongside [puck-playground-esp32s3](https://github.com/keylimesoda/puck-playground-esp32s3) and [gemini-live-puck-esp32s3](https://github.com/keylimesoda/gemini-live-puck-esp32s3). Works standalone or in `ota_4` with 1-tap switching.
 
 ---
 
-## Gallery — 4 Physically-Based Collector Finishes
+## Always-On Eco Mode & Control Drawer
 
-| 18K Yellow Gold | Platinum 950 | 5N Swiss Rose Gold |
-| :---: | :---: | :---: |
-| ![18K Gold](docs/media/01_gold_awake.png) | ![Platinum 950](docs/media/02_platinum_peek.png) | ![5N Rose Gold](docs/media/05_rose_gold.png) |
-
-| Matte Blackboard Slate | Solid Eco 8-Color (`CO5300 0x39`) | Instant Obsidian Drawer |
-| :---: | :---: | :---: |
-| ![Black Slate](docs/media/06_stealth.png) | ![Eco 8-Color](docs/media/03_gold_eco8.png) | ![Control Drawer](docs/media/04_control_drawer.png) |
+| Solid Eco 8-Color (`CO5300 0x39`) | Instant Obsidian Drawer |
+| :---: | :---: |
+| <img src="docs/media/03_gold_eco8.png" width="240" alt="Eco 8-Color" /> | <img src="docs/media/04_control_drawer.png" width="240" alt="Control Drawer" /> |
 
 ---
 
