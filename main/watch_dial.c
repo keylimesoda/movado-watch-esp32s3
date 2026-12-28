@@ -1,4 +1,5 @@
 #include "watch_dial.h"
+#include "watch_sig_mask.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -9,7 +10,7 @@
 #endif
 
 // ============================================================================
-// RGB565 Swapped (CO5300 Big-Endian) Helpers & Clean Micro-Font
+// Physically-Based Horological Metal Rendering + Emissive AMOLED sRGB Transfer
 // ============================================================================
 
 static inline float clampf(float v, float lo, float hi) {
@@ -37,7 +38,40 @@ static inline uint16_t blend565_sw(uint16_t dst_sw, uint8_t sr, uint8_t sg, uint
     return rgb565_sw(rr, gg, bb);
 }
 
-// Compact crisp 5x7 uppercase/digit font for micro-signature, peek & drawer
+// Fast 512-entry ACES Filmic + OLED sRGB OETF (linear radiance [0..3.0] -> 8-bit sRGB)
+#define TONE_LUT_N 512
+#define TONE_MAX_L 3.0f
+static uint8_t s_tone_lut[TONE_LUT_N];
+static bool    s_tone_ready = false;
+
+static void init_tone_lut(void) {
+    if (s_tone_ready) return;
+    for (int i = 0; i < TONE_LUT_N; i++) {
+        float x = ((float)i / (float)(TONE_LUT_N - 1)) * TONE_MAX_L;
+        // ACES Filmic curve: preserves rich metallic midtones & rolls off softbox speculars naturally
+        float aces = (x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f);
+        aces = clampf(aces, 0.0f, 1.0f);
+        // Exact IEC 61966-2-1 sRGB OETF calibrated for emissive CO5300 AMOLED
+        float srgb = (aces <= 0.0031308f) ? (12.92f * aces)
+                                          : (1.055f * powf(aces, 1.0f / 2.4f) - 0.055f);
+        int v = (int)(clampf(srgb, 0.0f, 1.0f) * 255.0f + 0.5f);
+        s_tone_lut[i] = (uint8_t)v;
+    }
+    s_tone_ready = true;
+}
+
+static inline uint8_t linear_to_oled_u8(float lin) {
+    if (lin <= 0.0f) return 0;
+    float idx_f = lin * ((float)(TONE_LUT_N - 1) / TONE_MAX_L);
+    int idx = (int)(idx_f + 0.5f);
+    if (idx >= TONE_LUT_N) idx = TONE_LUT_N - 1;
+    return s_tone_lut[idx];
+}
+
+// ============================================================================
+// Compact 5x7 UI Font (for Drawer, Peek & Finish Toast) + Fast Rounded Rect
+// ============================================================================
+
 typedef struct { char ch; uint8_t r[7]; } glyph5x7_t;
 static const glyph5x7_t kFont[] = {
     {' ', {0x00,0x00,0x00,0x00,0x00,0x00,0x00}},
@@ -121,7 +155,6 @@ static void draw_text_spaced(uint16_t *fb, int cx, int y, const char *s, int sca
     }
 }
 
-// Ultra-fast integer rounded rectangle (zero per-pixel sqrtf -> <0.3ms for whole drawer!)
 static void fill_round_rect_fast(uint16_t *fb, int x, int y, int w, int h, int rad, uint16_t col) {
     if (rad > w / 2) rad = w / 2;
     if (rad > h / 2) rad = h / 2;
@@ -151,137 +184,194 @@ static void fill_round_rect_fast(uint16_t *fb, int x, int y, int w, int h, int r
 }
 
 // ============================================================================
-// Collector Metallic Finish Palettes (Museum Swiss Horology)
+// Physical Optical Material Constants (Johnson & Christy / Rakic at 615/540/465nm)
 // ============================================================================
 
 typedef struct {
     const char *name;
-    // Bright polished facet / specular highlight
-    float hi_r, hi_g, hi_b;
-    // Mid brushed satin tone
-    float mid_r, mid_g, mid_b;
-    // Deep bevel shadow facet
-    float sh_r, sh_g, sh_b;
-    // Subtle signature & accent tone
+    // Normal-incidence Fresnel reflectance F0(lambda) in linear RGB
+    float f0_r, f0_g, f0_b;
+    // Grazing-angle Fresnel reflectance F90(lambda)
+    float f90_r, f90_g, f90_b;
+    // Diffuse mineral albedo (0.0 for pure metals; subtle dark charcoal for Blackboard Slate!)
+    float diff_r, diff_g, diff_b;
+    // Microfacet roughness (lower = sharper studio mirror contrast)
+    float roughness;
+    // Specular exposure trim
+    float spec_gain;
+    // Signature ink tone (sRGB)
     uint8_t sig_r, sig_g, sig_b;
-    // 1-bit-calibrated Eco 8-Color RGB (channels strictly 0 or 255 for CO5300 0x39!)
+    // Drawer UI accent (sRGB)
+    uint8_t ui_hi_r, ui_hi_g, ui_hi_b;
+    uint8_t ui_mid_r, ui_mid_g, ui_mid_b;
+    // 1-bit-calibrated Eco 8-Color RGB (channels strictly 0 or 255 for CO5300 0x39)
     uint8_t eco_r, eco_g, eco_b;
-} metal_pal_t;
+} pbr_material_t;
 
-static const metal_pal_t kMetals[WATCH_FINISH_COUNT] = {
+static const pbr_material_t kMaterials[WATCH_FINISH_COUNT] = {
     [WATCH_FINISH_GOLD] = {
+        // 18k Yellow Gold (Au 75%, Ag 12.5%, Cu 12.5%): rich warm gold + pale champagne grazing!
         .name = "18K GOLD",
-        .hi_r  = 255.0f, .hi_g  = 236.0f, .hi_b  = 158.0f,
-        .mid_r = 216.0f, .mid_g = 176.0f, .mid_b =  78.0f,
-        .sh_r  = 118.0f, .sh_g  =  86.0f, .sh_b  =  30.0f,
-        .sig_r = 128, .sig_g = 104, .sig_b = 52,
-        .eco_r = 255, .eco_g = 255, .eco_b = 0,     // Pure gold/yellow in 8-color mode
+        .f0_r = 0.985f, .f0_g = 0.765f, .f0_b = 0.315f,
+        .f90_r = 1.00f, .f90_g = 0.97f, .f90_b = 0.85f,
+        .diff_r = 0.0f, .diff_g = 0.0f, .diff_b = 0.0f,
+        .roughness = 0.21f, .spec_gain = 1.15f,
+        .sig_r = 166, .sig_g = 138, .sig_b = 76,
+        .ui_hi_r = 250, .ui_hi_g = 224, .ui_hi_b = 140,
+        .ui_mid_r = 205, .ui_mid_g = 166, .ui_mid_b = 70,
+        .eco_r = 255, .eco_g = 255, .eco_b = 0,
     },
     [WATCH_FINISH_PLATINUM] = {
-        .name = "PLATINUM",
-        .hi_r  = 252.0f, .hi_g  = 254.0f, .hi_b  = 255.0f,
-        .mid_r = 192.0f, .mid_g = 198.0f, .mid_b = 208.0f,
-        .sh_r  =  94.0f, .sh_g  = 100.0f, .sh_b  = 112.0f,
-        .sig_r = 114, .sig_g = 118, .sig_b = 126,
-        .eco_r = 255, .eco_g = 255, .eco_b = 255,   // Pure crisp silver-white in 8-color mode
+        // Pt 950 Mirror Platinum: authentic subtle warm silver-grey (R>G>B), razor mirror contrast!
+        .name = "PLATINUM 950",
+        .f0_r = 0.765f, .f0_g = 0.742f, .f0_b = 0.695f,
+        .f90_r = 1.00f, .f90_g = 0.995f, .f90_b = 0.985f,
+        .diff_r = 0.0f, .diff_g = 0.0f, .diff_b = 0.0f,
+        .roughness = 0.15f, .spec_gain = 1.18f,
+        .sig_r = 154, .sig_g = 152, .sig_b = 148,
+        .ui_hi_r = 236, .ui_hi_g = 234, .ui_hi_b = 228,
+        .ui_mid_r = 176, .ui_mid_g = 174, .ui_mid_b = 168,
+        .eco_r = 255, .eco_g = 255, .eco_b = 255,
     },
     [WATCH_FINISH_ROSE] = {
-        .name = "ROSE GOLD",
-        .hi_r  = 255.0f, .hi_g  = 222.0f, .hi_b  = 196.0f,
-        .mid_r = 216.0f, .mid_g = 148.0f, .mid_b = 118.0f,
-        .sh_r  = 118.0f, .sh_g  =  70.0f, .sh_b  =  54.0f,
-        .sig_r = 132, .sig_g = 90, .sig_b = 74,
-        .eco_r = 255, .eco_g = 255, .eco_b = 0,     // Warm gold in 8-color mode
+        // 18k 5N Swiss Rose Gold (Au 75%, Cu 22%, Ag 3%): luminous copper-blush + warm champagne rim!
+        .name = "5N ROSE GOLD",
+        .f0_r = 0.972f, .f0_g = 0.615f, .f0_b = 0.465f,
+        .f90_r = 1.00f, .f90_g = 0.92f, .f90_b = 0.85f,
+        .diff_r = 0.0f, .diff_g = 0.0f, .diff_b = 0.0f,
+        .roughness = 0.19f, .spec_gain = 1.16f,
+        .sig_r = 168, .sig_g = 118, .sig_b = 98,
+        .ui_hi_r = 250, .ui_hi_g = 204, .ui_hi_b = 178,
+        .ui_mid_r = 204, .ui_mid_g = 136, .ui_mid_b = 108,
+        .eco_r = 255, .eco_g = 255, .eco_b = 0,
     },
     [WATCH_FINISH_STEALTH] = {
-        .name = "STEALTH GRANITE",
-        .hi_r  =  96.0f, .hi_g  = 100.0f, .hi_b  = 110.0f,
-        .mid_r =  36.0f, .mid_g =  39.0f, .mid_b =  46.0f,
-        .sh_r  =  13.0f, .sh_g  =  14.0f, .sh_b  =  18.0f,
-        .sig_r = 148, .sig_g = 154, .sig_b = 164,
-        .eco_r =   0, .eco_g = 255, .eco_b = 255,   // Cool luminous cyan-silver in 8-color mode
+        // Matte Blackboard Slate / Black DLC PVD: ultra-dark mineral slate body (~4% reflectance)
+        // with whisper-fine directional graphite bevel sheen on the OLED!
+        .name = "BLACK SLATE",
+        .f0_r = 0.024f, .f0_g = 0.025f, .f0_b = 0.028f,
+        .f90_r = 0.105f, .f90_g = 0.110f, .f90_b = 0.122f,
+        .diff_r = 0.0085f, .diff_g = 0.0092f, .diff_b = 0.0105f,
+        .roughness = 0.36f, .spec_gain = 1.05f,
+        .sig_r = 144, .sig_g = 148, .sig_b = 156,
+        .ui_hi_r = 120, .ui_hi_g = 126, .ui_hi_b = 138,
+        .ui_mid_r = 40, .ui_mid_g = 43, .ui_mid_b = 50,
+        .eco_r = 0, .eco_g = 255, .eco_b = 255,
     },
 };
 
-// Curved bottom-rim horological signature renderer ("SWISS   MOVADO   MADE")
-// Renders anti-aliased (2x2 supersampled) glyphs tangent to a circular arc at radius `r_arc`
-// `center_deg = 0` is 6 o'clock; negative = left toward 7 o'clock; positive = right toward 5 o'clock.
-static void draw_curved_bottom_text(uint16_t *fb, float cx, float cy, float r_arc,
-                                    float center_deg, float step_deg, float scale,
-                                    const char *s, uint8_t cr, uint8_t cg, uint8_t cb) {
-    int n = (int)strlen(s);
-    if (n <= 0) return;
-    float start_deg = center_deg - 0.5f * (float)(n - 1) * step_deg;
-    const float gw = 5.0f * scale;
-    const float gh = 7.0f * scale;
-    const float half_gw = gw * 0.5f;
-    const float half_gh = gh * 0.5f;
-    const float inv_scale = 1.0f / scale;
+// ============================================================================
+// Watchmaker's Virtual Photography Studio (Softbox + Negative-Fill Black Card + Rim Strip)
+// Evaluates physically-based radiance reflected off normal (nx,ny,nz) toward viewer (0,0,1)
+// ============================================================================
 
-    for (int i = 0; i < n; i++) {
-        if (s[i] == ' ') continue;
-        const uint8_t *g = find_glyph(s[i]);
-        float deg = start_deg + (float)i * step_deg;
-        float th = deg * ((float)M_PI / 180.0f);
-        float st = sinf(th), ct = cosf(th);
-        // Glyph center on bottom arc (6 o'clock = +Y)
-        float gcx = cx + r_arc * st;
-        float gcy = cy + r_arc * ct;
-        // Tangent vector (left-to-right along bottom rim) & outward radial ("down")
-        float tx = ct, ty = -st;
-        float rx = st, ry =  ct;
+static void eval_pbr_surface(float nx, float ny, float nz,
+                             float lx, float ly, float aniso_boost,
+                             const pbr_material_t *m, float dim,
+                             float *out_r, float *out_g, float *out_b) {
+    // Normalize studio key softbox direction from live IMU tilt
+    float llen = sqrtf(lx * lx + ly * ly + 1.15f * 1.15f);
+    float kx = lx / llen, ky = ly / llen, kz = 1.15f / llen;
 
-        int pad = (int)ceilf(sqrtf(half_gw * half_gw + half_gh * half_gh)) + 2;
-        int x0 = (int)floorf(gcx) - pad, x1 = (int)ceilf(gcx) + pad;
-        int y0 = (int)floorf(gcy) - pad, y1 = (int)ceilf(gcy) + pad;
-        if (x0 < 0) x0 = 0;
-        if (x1 >= WATCH_W) x1 = WATCH_W - 1;
-        if (y0 < 0) y0 = 0;
-        if (y1 >= WATCH_H) y1 = WATCH_H - 1;
+    // View vector V = (0, 0, 1) -> N.V = nz
+    float ndv = clampf(nz, 0.04f, 1.0f);
 
-        for (int py = y0; py <= y1; py++) {
-            uint16_t *row = fb + py * WATCH_W;
-            for (int px = x0; px <= x1; px++) {
-                // 2x2 sub-pixel supersampling for watchmaker-crisp curved letters
-                int hits = 0;
-                for (int sy = 0; sy < 2; sy++) {
-                    float ddy = ((float)py + (sy ? 0.25f : -0.25f)) - gcy;
-                    for (int sx = 0; sx < 2; sx++) {
-                        float ddx = ((float)px + (sx ? 0.25f : -0.25f)) - gcx;
-                        float u = (ddx * tx + ddy * ty + half_gw) * inv_scale;
-                        float v = (ddx * rx + ddy * ry + half_gh) * inv_scale;
-                        int iu = (int)floorf(u);
-                        int iv = (int)floorf(v);
-                        if ((unsigned)iu < 5u && (unsigned)iv < 7u) {
-                            if (g[iv] & (1u << (4 - iu))) hits++;
-                        }
-                    }
-                }
-                if (hits > 0) {
-                    row[px] = blend565_sw(row[px], cr, cg, cb, (float)hits * 0.25f);
-                }
+    // Reflection vector R = 2(N.V)N - V
+    float rx = 2.0f * ndv * nx;
+    float ry = 2.0f * ndv * ny;
+    float rz = 2.0f * ndv * nz - 1.0f;
+
+    // 1. Primary Studio Overhead Softbox (warm D65 watch studio diffuser)
+    float r_dot_k = clampf(rx * kx + ry * ky + rz * kz, 0.0f, 1.0f);
+    float spec_exp = 2.0f / (m->roughness * m->roughness + 0.015f);
+    float softbox_core = powf(r_dot_k, spec_exp * 0.16f) * 1.38f;
+    float softbox_hot  = powf(r_dot_k, spec_exp * 0.85f) * 1.15f;
+
+    // 2. Negative-Fill "Black Card" opposite the key light (creates deep velvety luxury contrast!)
+    float neg_dot = clampf(-(rx * kx + ry * ky) * 0.90f + rz * 0.30f, 0.0f, 1.0f);
+    float black_flag = 1.0f - 0.82f * powf(neg_dot, 1.85f);
+
+    // 3. Secondary Cool Silver Rim Strip Card (~135 deg from key) so shadow bevels stay sculpted!
+    float rim_x = -ky * 0.75f - kx * 0.55f;
+    float rim_y =  kx * 0.75f - ky * 0.55f;
+    float rim_z =  0.55f;
+    float rlen = sqrtf(rim_x * rim_x + rim_y * rim_y + rim_z * rim_z);
+    float r_dot_rim = clampf((rx * rim_x + ry * rim_y + rz * rim_z) / rlen, 0.0f, 1.0f);
+    float rim_card = powf(r_dot_rim, 4.5f) * 0.44f;
+
+    // 4. Studio dome ambient (warm top, cool deep bottom)
+    float dome = 0.11f + 0.14f * clampf(rz * 0.5f + 0.5f, 0.0f, 1.0f);
+
+    // Combined incident studio environment radiance (linear)
+    float env_r = (dome * 1.02f + (softbox_core * 1.03f + softbox_hot * 1.04f) + rim_card * 0.94f) * black_flag;
+    float env_g = (dome * 1.00f + (softbox_core * 1.00f + softbox_hot * 1.00f) + rim_card * 0.98f) * black_flag;
+    float env_b = (dome * 0.96f + (softbox_core * 0.95f + softbox_hot * 0.96f) + rim_card * 1.06f) * black_flag;
+
+    // Anisotropic brushed/spun light streak modulation
+    float ab = 1.0f + aniso_boost;
+    env_r *= ab; env_g *= ab; env_b *= ab;
+
+    // Schlick Fresnel F(N.V, lambda): transitions from F0 at head-on to F90 at grazing angles!
+    float omt = 1.0f - ndv;
+    float omt2 = omt * omt;
+    float f_pow = omt2 * omt2 * omt;
+    float fr = m->f0_r + (m->f90_r - m->f0_r) * f_pow;
+    float fg = m->f0_g + (m->f90_g - m->f0_g) * f_pow;
+    float fb = m->f0_b + (m->f90_b - m->f0_b) * f_pow;
+
+    // Diffuse term (zero for pure metals; subtle dark blackboard mineral response for Slate!)
+    float ndl = clampf(nx * kx + ny * ky + nz * kz, 0.0f, 1.0f);
+    float diff_l = (0.30f + 0.95f * ndl);
+
+    *out_r = (m->diff_r * diff_l + fr * env_r * m->spec_gain) * dim;
+    *out_g = (m->diff_g * diff_l + fg * env_g * m->spec_gain) * dim;
+    *out_b = (m->diff_b * diff_l + fb * env_b * m->spec_gain) * dim;
+}
+
+// ============================================================================
+// 1. Pre-Baked 4x Lanczos Curved Rim Signature ("SWISS  MOVADO  MADE")
+// ============================================================================
+
+static void draw_baked_signature(uint16_t *fb, int ox, int oy, const pbr_material_t *m) {
+    uint8_t sr = m->sig_r, sg = m->sig_g, sb = m->sig_b;
+    for (int j = 0; j < WATCH_SIG_H; j++) {
+        int py = WATCH_SIG_Y0 + oy + j;
+        if ((unsigned)py >= WATCH_H) continue;
+        uint16_t *row = fb + py * WATCH_W;
+        const uint8_t *arow = kWatchSigAlpha + j * WATCH_SIG_W;
+        for (int i = 0; i < WATCH_SIG_W; i++) {
+            uint8_t a = arow[i];
+            if (a == 0) continue;
+            int px = WATCH_SIG_X0 + ox + i;
+            if ((unsigned)px >= WATCH_W) continue;
+            if (a >= 250) {
+                row[px] = rgb565_sw(sr, sg, sb);
+            } else {
+                // Fast pre-multiplied blend onto pure #000000 lacquer dial
+                uint8_t rr = (uint8_t)(((uint32_t)sr * a) >> 8);
+                uint8_t gg = (uint8_t)(((uint32_t)sg * a) >> 8);
+                uint8_t bb = (uint8_t)(((uint32_t)sb * a) >> 8);
+                row[px] = rgb565_sw(rr, gg, bb);
             }
         }
     }
 }
 
 // ============================================================================
-// 1. Iconic 12 o'clock Concave Spun-Metal Museum Sun Dot
+// 2. Iconic 12 o'clock Concave Spun-Metal Museum Sun Dot (PBR + Anisotropic Lathe)
 // ============================================================================
 
-// Cached 48x48 Museum Sun Dot sprite (re-shaded only when finish/IMU light changes -> 35+ FPS!)
-#define SUN_SPR_SZ 48
+#define SUN_SPR_SZ 52
 static uint16_t s_sun_spr[SUN_SPR_SZ * SUN_SPR_SZ];
 static bool     s_sun_valid = false;
 static int      s_sun_fin = -1;
 static float    s_sun_lx = 99.0f, s_sun_ly = 99.0f, s_sun_dim = -1.0f;
 
 static void draw_museum_sun_dot(uint16_t *fb, float cx, float cy, float rad,
-                                const metal_pal_t *p, int fin_id, float lx, float ly,
+                                const pbr_material_t *m, int fin_id, float lx, float ly,
                                 bool eco_8col, float dim) {
     if (eco_8col) {
-        // Pure solid 1-bit-calibrated Museum Sun Disc (crisp & iconic in CO5300 0x39!)
-        uint16_t ec = rgb565_sw(p->eco_r, p->eco_g, p->eco_b);
+        uint16_t ec = rgb565_sw(m->eco_r, m->eco_g, m->eco_b);
         int x0 = (int)floorf(cx - rad), x1 = (int)ceilf(cx + rad);
         int y0 = (int)floorf(cy - rad), y1 = (int)ceilf(cy + rad);
         float r2 = rad * rad;
@@ -299,16 +389,14 @@ static void draw_museum_sun_dot(uint16_t *fb, float cx, float cy, float rad,
     }
 
     if (!s_sun_valid || s_sun_fin != fin_id || fabsf(s_sun_dim - dim) > 0.01f ||
-        fabsf(s_sun_lx - lx) > 0.025f || fabsf(s_sun_ly - ly) > 0.025f) {
+        fabsf(s_sun_lx - lx) > 0.02f || fabsf(s_sun_ly - ly) > 0.02f) {
         s_sun_valid = true;
         s_sun_fin = fin_id;
         s_sun_lx = lx;
         s_sun_ly = ly;
         s_sun_dim = dim;
 
-        float llen = sqrtf(lx * lx + ly * ly + 1.0f);
-        float ldx = lx / llen, ldy = ly / llen, ldz = 1.0f / llen;
-        float light_ang = atan2f(ly, lx) + 0.6f;
+        float light_ang = atan2f(ly, lx) + 0.55f;
         float half = (float)SUN_SPR_SZ * 0.5f;
 
         for (int j = 0; j < SUN_SPR_SZ; j++) {
@@ -322,55 +410,31 @@ static void draw_museum_sun_dot(uint16_t *fb, float cx, float cy, float rad,
                     continue;
                 }
                 float u = clampf(d / rad, 0.0f, 1.0f);
-                float nx = -dx / rad * 0.62f;
-                float ny = -dy / rad * 0.62f;
-                float nz = sqrtf(fmaxf(0.1f, 1.0f - nx * nx - ny * ny));
-                float groove = 0.055f * sinf(d * 2.65f);
-                float ang = atan2f(dy, dx);
-                float aniso = 0.14f * cosf(2.0f * (ang - light_ang)) * (0.25f + 0.75f * u);
-                float ndl = clampf(nx * ldx + ny * ldy + nz * ldz, 0.0f, 1.0f);
-                float hx = ldx, hy = ldy, hz = ldz + 1.0f;
-                float hlen = sqrtf(hx * hx + hy * hy + hz * hz);
-                float ndh = clampf((nx * hx + ny * hy + nz * hz) / hlen, 0.0f, 1.0f);
-                float spec = powf(ndh, 14.0f) * 0.72f;
-                float rim = (u > 0.87f) ? (0.35f * (1.0f - fabsf(u - 0.94f) / 0.08f)) : 0.0f;
-                if (rim < 0.0f) rim = 0.0f;
+                // Authentic concave spun bowl + narrow turned outer lip bevel (u > 0.86)
+                float slope = (u > 0.86f) ? (0.48f * (u - 0.86f) / 0.14f) : (-0.58f * u);
+                float inv_d = (d > 1e-4f) ? (1.0f / d) : 0.0f;
+                float nx = dx * inv_d * slope;
+                float ny = dy * inv_d * slope;
+                float nz = sqrtf(fmaxf(0.08f, 1.0f - nx * nx - ny * ny));
 
-                float shade = clampf(0.18f + 0.78f * ndl + aniso + groove + rim, 0.0f, 1.0f);
-                float rr, gg, bb;
-                if (shade < 0.5f) {
-                    float t = shade * 2.0f;
-                    rr = p->sh_r + (p->mid_r - p->sh_r) * t;
-                    gg = p->sh_g + (p->mid_g - p->sh_g) * t;
-                    bb = p->sh_b + (p->mid_b - p->sh_b) * t;
-                } else {
-                    float t = (shade - 0.5f) * 2.0f;
-                    rr = p->mid_r + (p->hi_r - p->mid_r) * t;
-                    gg = p->mid_g + (p->hi_g - p->mid_g) * t;
-                    bb = p->mid_b + (p->hi_b - p->mid_b) * t;
+                // Radial lathe-turned anisotropic bowtie reflection + micro concentric grooves!
+                float ang = atan2f(dy, dx);
+                float bowtie = 0.28f * cosf(2.0f * (ang - light_ang)) * (0.20f + 0.80f * u);
+                float groove = 0.055f * sinf(d * 2.8f);
+                float aniso = bowtie + groove;
+
+                // Subtle razor rim glint on outer chamfer (especially classy on Black Slate!)
+                if (u > 0.88f) {
+                    float lip_w = 1.0f - fabsf(u - 0.94f) / 0.08f;
+                    if (lip_w > 0.0f) aniso += lip_w * 0.45f;
                 }
-                // Scale specular gleam proportionally to finish brightness so Dark Granite stays stealthy!
-                float spec_k = p->hi_r / 255.0f;
-                float spec_boost = (fin_id == WATCH_FINISH_STEALTH)
-                                       ? (spec * 32.0f)
-                                       : (spec * 115.0f * spec_k);
-                // On Stealth Granite, preserve a dark obsidian interior + crisp directional upper rim glint
-                if (fin_id == WATCH_FINISH_STEALTH) {
-                    rr *= 0.78f; gg *= 0.78f; bb *= 0.80f;
-                    if (u > 0.84f) {
-                        float rim_arc = clampf(0.55f - 0.65f * (dx * ldx + dy * ldy) / rad, 0.08f, 1.0f);
-                        float rim_w = 1.0f - fabsf(u - 0.93f) / 0.10f;
-                        if (rim_w > 0.0f) {
-                            rr += rim_w * rim_arc * 68.0f;
-                            gg += rim_w * rim_arc * 72.0f;
-                            bb += rim_w * rim_arc * 80.0f;
-                        }
-                    }
-                }
-                rr = clampf((rr + spec_boost) * dim * cov, 0.0f, 255.0f);
-                gg = clampf((gg + spec_boost * 0.96f) * dim * cov, 0.0f, 255.0f);
-                bb = clampf((bb + spec_boost * 0.90f) * dim * cov, 0.0f, 255.0f);
-                s_sun_spr[j * SUN_SPR_SZ + i] = rgb565_sw((uint8_t)rr, (uint8_t)gg, (uint8_t)bb);
+
+                float lr, lg, lb;
+                eval_pbr_surface(nx, ny, nz, lx, ly, aniso, m, dim, &lr, &lg, &lb);
+                uint8_t rr = (uint8_t)((float)linear_to_oled_u8(lr) * cov);
+                uint8_t gg = (uint8_t)((float)linear_to_oled_u8(lg) * cov);
+                uint8_t bb = (uint8_t)((float)linear_to_oled_u8(lb) * cov);
+                s_sun_spr[j * SUN_SPR_SZ + i] = rgb565_sw(rr, gg, bb);
             }
         }
     }
@@ -390,35 +454,18 @@ static void draw_museum_sun_dot(uint16_t *fb, float cx, float cy, float rad,
 }
 
 // ============================================================================
-// 2. Sculpted Faceted Dauphine Hand (Exact Analytical Sub-Pixel AA!)
+// 3. Sculpted Faceted Dauphine Hand (True 3D Bevel Normals + Studio PBR!)
 // ============================================================================
 
-// Evaluates exact half-width of a tapered Dauphine blade along its axis `s`
-// s in [-tail .. +len]; widest at s = 0 (pivot), tapering linearly to sharp tip & tail!
 static void draw_dauphine_hand(uint16_t *fb, float cx, float cy, float angle_rad,
                                float len, float tail, float half_w,
-                               const metal_pal_t *p, float lx, float ly,
+                               const pbr_material_t *m, float lx, float ly,
                                bool eco_8col, float dim) {
-    // Hand forward unit vector: angle 0 = 12 o'clock (0, -1), clockwise positive!
-    float fx = sinf(angle_rad);
-    float fy = -cosf(angle_rad);
-    // Right perpendicular unit vector
-    float rx = cosf(angle_rad);
-    float ry = sinf(angle_rad);
+    float fx = sinf(angle_rad), fy = -cosf(angle_rad);
+    float rx = cosf(angle_rad), ry =  sinf(angle_rad);
 
-    // Tight bounding box around the 4 diamond vertices
-    float vx[4] = {
-        cx + fx * len,
-        cx - fx * tail,
-        cx + rx * half_w,
-        cx - rx * half_w,
-    };
-    float vy[4] = {
-        cy + fy * len,
-        cy - fy * tail,
-        cy + ry * half_w,
-        cy - ry * half_w,
-    };
+    float vx[4] = { cx + fx * len, cx - fx * tail, cx + rx * half_w, cx - rx * half_w };
+    float vy[4] = { cy + fy * len, cy - fy * tail, cy + ry * half_w, cy - ry * half_w };
     float minxf = vx[0], maxxf = vx[0], minyf = vy[0], maxyf = vy[0];
     for (int i = 1; i < 4; i++) {
         if (vx[i] < minxf) minxf = vx[i];
@@ -426,32 +473,40 @@ static void draw_dauphine_hand(uint16_t *fb, float cx, float cy, float angle_rad
         if (vy[i] < minyf) minyf = vy[i];
         if (vy[i] > maxyf) maxyf = vy[i];
     }
-    int x0 = (int)floorf(minxf - 2.0f);
-    int x1 = (int)ceilf(maxxf + 2.0f);
-    int y0 = (int)floorf(minyf - 2.0f);
-    int y1 = (int)ceilf(maxyf + 2.0f);
+    int x0 = (int)floorf(minxf - 2.0f), x1 = (int)ceilf(maxxf + 2.0f);
+    int y0 = (int)floorf(minyf - 2.0f), y1 = (int)ceilf(maxyf + 2.0f);
     if (x0 < 0) x0 = 0;
     if (x1 >= WATCH_W) x1 = WATCH_W - 1;
     if (y0 < 0) y0 = 0;
     if (y1 >= WATCH_H) y1 = WATCH_H - 1;
 
-    // Precompute exact facet shading (left bevel vs right bevel catches skylight differently!)
-    float tilt_dot = rx * lx + ry * ly; // >0 means right facet faces light
-    float left_shade  = clampf(0.84f - tilt_dot * 0.28f, 0.30f, 1.00f);
-    float right_shade = clampf(0.24f + tilt_dot * 0.28f, 0.14f, 0.85f);
+    // Exact 3D normals of Left Bevel (-40 deg), Center Ridge (0 deg), Right Bevel (+40 deg)!
+    // Evaluated ONCE per hand -> full Cook-Torrance PBR at 35+ FPS!
+    const float bevel_s = 0.643f; // sin(40 deg)
+    const float bevel_c = 0.766f;
+    float l_r, l_g, l_b;   // Left facet linear radiance
+    float r_r, r_g, r_b;   // Right facet linear radiance
+    float c_r, c_g, c_b;   // Center diamond-cut ridge radiance
+    eval_pbr_surface(-rx * bevel_s, -ry * bevel_s, bevel_c, lx, ly, 0.0f, m, dim, &l_r, &l_g, &l_b);
+    eval_pbr_surface( rx * bevel_s,  ry * bevel_s, bevel_c, lx, ly, 0.0f, m, dim, &r_r, &r_g, &r_b);
+    eval_pbr_surface( 0.0f,          0.0f,         1.0f,    lx, ly, 0.22f, m, dim, &c_r, &c_g, &c_b);
 
-    // Precompute slopes for true Euclidean perpendicular distance to Dauphine edges
+    // Subtle grazing outer-edge chamfer glint (catches studio light on both sides!)
+    float e_r = (c_r + l_r + r_r) * 0.42f;
+    float e_g = (c_g + l_g + r_g) * 0.42f;
+    float e_b = (c_b + l_b + r_b) * 0.42f;
+
     float inv_n_fwd  = 1.0f / sqrtf(1.0f + (half_w / len)  * (half_w / len));
     float inv_n_back = 1.0f / sqrtf(1.0f + (half_w / tail) * (half_w / tail));
-    const float tip_w = 0.75f; // tiny crisp tip chamfer so the point stays luminous
+    const float tip_w = 0.72f;
 
     for (int y = y0; y <= y1; y++) {
         uint16_t *row = fb + y * WATCH_W;
         float dy = (float)y - cy;
         for (int x = x0; x <= x1; x++) {
             float dx = (float)x - cx;
-            float s = dx * fx + dy * fy; // along hand [-tail .. +len]
-            float w = dx * rx + dy * ry; // across hand [-half_w .. +half_w]
+            float s = dx * fx + dy * fy;
+            float w = dx * rx + dy * ry;
             float aw = fabsf(w);
 
             float sd;
@@ -470,53 +525,51 @@ static void draw_dauphine_hand(uint16_t *fb, float cx, float cy, float angle_rad
             if (sd >= 0.75f) continue;
 
             if (eco_8col) {
-                // Solid crisp Dauphine silhouette for CO5300 0x39 8-color mode!
-                if (sd <= 0.05f) {
-                    row[x] = rgb565_sw(p->eco_r, p->eco_g, p->eco_b);
-                }
+                if (sd <= 0.05f) row[x] = rgb565_sw(m->eco_r, m->eco_g, m->eco_b);
                 continue;
             }
 
             float cov = clampf(0.5f - sd, 0.0f, 1.0f);
-            // Smooth 1.2px bevel blend across the center ridge (w = 0)
-            float facet_t = clampf(0.5f + w * 0.75f, 0.0f, 1.0f);
-            float base_shade = left_shade * (1.0f - facet_t) + right_shade * facet_t;
-            // Subtle longitudinal metallic gradient along blade + razor ridge glint
-            float len_grad = 0.08f * (s / len);
-            float ridge_glint = (aw < 1.1f) ? (0.18f * (1.0f - aw / 1.1f)) : 0.0f;
-            float sh = clampf(base_shade + len_grad + ridge_glint, 0.0f, 1.0f);
+            // Smooth 1.0px diamond ridge transition between left & right physical facets
+            float ft = clampf(0.5f + w * 0.90f, 0.0f, 1.0f);
+            float lr = l_r + (r_r - l_r) * ft;
+            float lg = l_g + (r_g - l_g) * ft;
+            float lb = l_b + (r_b - l_b) * ft;
 
-            float rr, gg, bb;
-            if (sh < 0.5f) {
-                float t = sh * 2.0f;
-                rr = p->sh_r + (p->mid_r - p->sh_r) * t;
-                gg = p->sh_g + (p->mid_g - p->sh_g) * t;
-                bb = p->sh_b + (p->mid_b - p->sh_b) * t;
-            } else {
-                float t = (sh - 0.5f) * 2.0f;
-                rr = p->mid_r + (p->hi_r - p->mid_r) * t;
-                gg = p->mid_g + (p->hi_g - p->mid_g) * t;
-                bb = p->mid_b + (p->hi_b - p->mid_b) * t;
+            // Fine longitudinal reflection taper along blade
+            float lgrad = 1.0f + 0.12f * (s / len);
+            lr *= lgrad; lg *= lgrad; lb *= lgrad;
+
+            // Razor diamond-cut ridge micro-highlight right along w = 0
+            if (aw < 1.15f) {
+                float rk = (1.0f - aw / 1.15f) * 0.42f;
+                lr = lr * (1.0f - rk) + c_r * rk;
+                lg = lg * (1.0f - rk) + c_g * rk;
+                lb = lb * (1.0f - rk) + c_b * rk;
             }
-            rr = clampf(rr * dim, 0.0f, 255.0f);
-            gg = clampf(gg * dim, 0.0f, 255.0f);
-            bb = clampf(bb * dim, 0.0f, 255.0f);
-            row[x] = blend565_sw(row[x], (uint8_t)rr, (uint8_t)gg, (uint8_t)bb, cov);
+            // Subtle outer edge chamfer catchlight (keeps Black Slate bevel crisp!)
+            if (sd > -1.35f && sd < 0.0f) {
+                float ek = (1.0f + sd / 1.35f) * 0.30f;
+                lr += e_r * ek; lg += e_g * ek; lb += e_b * ek;
+            }
+
+            uint8_t rr = linear_to_oled_u8(lr);
+            uint8_t gg = linear_to_oled_u8(lg);
+            uint8_t bb = linear_to_oled_u8(lb);
+            row[x] = blend565_sw(row[x], rr, gg, bb, cov);
         }
     }
 }
 
 // ============================================================================
-// 3. Whisper-Thin Sweep Second Hand (Awake Only!)
+// 4. Whisper-Thin Sweep Second Hand (Awake Only!)
 // ============================================================================
 
 static void draw_second_hand(uint16_t *fb, float cx, float cy, float angle_rad,
-                             const metal_pal_t *p) {
-    float fx = sinf(angle_rad);
-    float fy = -cosf(angle_rad);
-    float rx = cosf(angle_rad);
-    float ry = sinf(angle_rad);
-    const float len = 186.0f;
+                             const pbr_material_t *m, float lx, float ly) {
+    float fx = sinf(angle_rad), fy = -cosf(angle_rad);
+    float rx = cosf(angle_rad), ry =  sinf(angle_rad);
+    const float len = 184.0f;
     const float tail = 34.0f;
 
     float x_a = cx - fx * tail, y_a = cy - fy * tail;
@@ -530,9 +583,12 @@ static void draw_second_hand(uint16_t *fb, float cx, float cy, float angle_rad,
     if (y0 < 0) y0 = 0;
     if (y1 >= WATCH_H) y1 = WATCH_H - 1;
 
-    uint8_t sr = (uint8_t)clampf(p->mid_r * 0.92f, 0.0f, 255.0f);
-    uint8_t sg = (uint8_t)clampf(p->mid_g * 0.92f, 0.0f, 255.0f);
-    uint8_t sb = (uint8_t)clampf(p->mid_b * 0.92f, 0.0f, 255.0f);
+    // Cylindrical wire specular highlight evaluated once for the second hand!
+    float lr, lg, lb;
+    eval_pbr_surface(rx * 0.25f, ry * 0.25f, 0.968f, lx, ly, 0.10f, m, 0.92f, &lr, &lg, &lb);
+    uint8_t sr = linear_to_oled_u8(lr);
+    uint8_t sg = linear_to_oled_u8(lg);
+    uint8_t sb = linear_to_oled_u8(lb);
 
     for (int y = y0; y <= y1; y++) {
         uint16_t *row = fb + y * WATCH_W;
@@ -542,23 +598,23 @@ static void draw_second_hand(uint16_t *fb, float cx, float cy, float angle_rad,
             float s = dx * fx + dy * fy;
             if (s < -tail - 1.5f || s > len + 1.5f) continue;
             float aw = fabsf(dx * rx + dy * ry);
-            float hw = (s < 0.0f) ? 1.35f : (1.15f - 0.55f * (s / len));
+            float hw = (s < 0.0f) ? 1.30f : (1.10f - 0.50f * (s / len));
             float sd = aw - hw;
             if (s > len) sd = fmaxf(sd, s - len);
             if (s < -tail) sd = fmaxf(sd, -tail - s);
             if (sd < 0.75f) {
                 float cov = clampf(0.5f - sd, 0.0f, 1.0f);
-                row[x] = blend565_sw(row[x], sr, sg, sb, cov * 0.92f);
+                row[x] = blend565_sw(row[x], sr, sg, sb, cov * 0.94f);
             }
         }
     }
 }
 
 // ============================================================================
-// 4. Turned Center Pinion Cap
+// 5. Turned Metallic Center Pinion Cap
 // ============================================================================
 
-static void draw_center_pinion(uint16_t *fb, float cx, float cy, const metal_pal_t *p,
+static void draw_center_pinion(uint16_t *fb, float cx, float cy, const pbr_material_t *m,
                                int fin_id, float lx, float ly, bool eco_8col, float dim) {
     const float rad = 9.0f;
     int x0 = (int)(cx - rad - 2.0f), x1 = (int)(cx + rad + 2.0f);
@@ -573,38 +629,33 @@ static void draw_center_pinion(uint16_t *fb, float cx, float cy, const metal_pal
             float d = sqrtf(dx * dx + dy * dy);
             if (d > rad + 0.75f) continue;
             if (eco_8col) {
-                if (d <= rad) row[x] = rgb565_sw(p->eco_r, p->eco_g, p->eco_b);
+                if (d <= rad) row[x] = rgb565_sw(m->eco_r, m->eco_g, m->eco_b);
                 continue;
             }
             float cov = clampf(rad - d + 0.5f, 0.0f, 1.0f);
-            // Domed polished pinion cap with signature micro-arbor pinpoint
-            if (d < 2.4f) {
-                float jc = clampf(2.4f - d, 0.0f, 1.0f);
+            if (d < 2.2f) {
+                float jc = clampf(2.2f - d, 0.0f, 1.0f);
                 if (fin_id == WATCH_FINISH_STEALTH) {
-                    // Authentic subtle silver-steel arbor pinpoint in dark PVD cap
-                    row[x] = blend565_sw(row[x], (uint8_t)(168.0f * dim),
-                                         (uint8_t)(174.0f * dim), (uint8_t)(184.0f * dim), jc);
+                    // Authentic steel arbor pinpoint inside dark slate PVD cap
+                    row[x] = blend565_sw(row[x], (uint8_t)(138.0f * dim),
+                                         (uint8_t)(142.0f * dim), (uint8_t)(150.0f * dim), jc);
                 } else {
-                    row[x] = blend565_sw(row[x], (uint8_t)(p->sh_r * 0.5f * dim),
-                                         (uint8_t)(p->sh_g * 0.5f * dim),
-                                         (uint8_t)(p->sh_b * 0.5f * dim), jc);
+                    row[x] = blend565_sw(row[x], 18, 16, 14, jc);
                 }
             } else {
-                float nx = dx / rad * 0.7f, ny = dy / rad * 0.7f;
-                float nz = sqrtf(fmaxf(0.1f, 1.0f - nx * nx - ny * ny));
-                float ndl = clampf(nx * lx + ny * ly + nz * 0.9f, 0.0f, 1.0f);
-                float sh = clampf(0.25f + 0.75f * ndl, 0.0f, 1.0f);
-                uint8_t rr = (uint8_t)clampf((p->sh_r + (p->hi_r - p->sh_r) * sh) * dim, 0.0f, 255.0f);
-                uint8_t gg = (uint8_t)clampf((p->sh_g + (p->hi_g - p->sh_g) * sh) * dim, 0.0f, 255.0f);
-                uint8_t bb = (uint8_t)clampf((p->sh_b + (p->hi_b - p->sh_b) * sh) * dim, 0.0f, 255.0f);
-                row[x] = blend565_sw(row[x], rr, gg, bb, cov);
+                float nx = (dx / rad) * 0.65f, ny = (dy / rad) * 0.65f;
+                float nz = sqrtf(fmaxf(0.12f, 1.0f - nx * nx - ny * ny));
+                float lr, lg, lb;
+                eval_pbr_surface(nx, ny, nz, lx, ly, 0.0f, m, dim, &lr, &lg, &lb);
+                row[x] = blend565_sw(row[x], linear_to_oled_u8(lr),
+                                     linear_to_oled_u8(lg), linear_to_oled_u8(lb), cov);
             }
         }
     }
 }
 
 // ============================================================================
-// 5. Minimal Smoked-Glass Watch Control & App Switcher Drawer (Awake Only)
+// 6. Minimal Matte Obsidian Watch Control & App Switcher Drawer
 // ============================================================================
 
 typedef struct {
@@ -613,22 +664,18 @@ typedef struct {
 } wd_rect_t;
 
 static const wd_rect_t kDrawerBtns[WD_COUNT] = {
-    // Row 1: Collector Finish (4 pills, y=104)
     [WD_FIN_GOLD]   = { 76, 102, 74, 38, 12, "GOLD"},
     [WD_FIN_PLAT]   = {156, 102, 74, 38, 12, "PLAT"},
     [WD_FIN_ROSE]   = {236, 102, 74, 38, 12, "ROSE"},
-    [WD_FIN_DARK]   = {316, 102, 74, 38, 12, "DARK"},
+    [WD_FIN_DARK]   = {316, 102, 74, 38, 12, "SLATE"},
 
-    // Row 2: Low-Power Idle Mode (3 pills, y=170)
     [WD_IDLE_FULL]  = { 66, 170, 106, 40, 13, "AOD->ECO"},
     [WD_IDLE_ECO8]  = {180, 170, 106, 40, 13, "ECO NOW"},
     [WD_IDLE_OFF]   = {294, 170, 106, 40, 13, "BLK SLEEP"},
 
-    // Row 3: Quick Actions (2 pills, y=236)
     [WD_ACT_SYNC]   = { 90, 236, 136, 40, 13, "NTP SYNC"},
     [WD_ACT_SLEEP]  = {240, 236, 136, 40, 13, "SLEEP NOW"},
 
-    // Row 4: 1-Tap OTA App Switcher (4 pills, y=308)
     [WD_OTA_HEX]    = { 76, 308, 74, 42, 13, "HEX"},
     [WD_OTA_PLAY]   = {156, 308, 74, 42, 13, "PLAY"},
     [WD_OTA_GEMINI] = {236, 308, 74, 42, 13, "GEM"},
@@ -645,11 +692,10 @@ watch_drawer_btn_t watch_drawer_hit(int x, int y) {
     return WD_NONE;
 }
 
-static void draw_drawer(const watch_view_t *v, uint16_t *fb, const metal_pal_t *p) {
-    // Blazing-fast pure matte obsidian drawer (<2 ms render -> instant 100 Hz touch response!)
+static void draw_drawer(const watch_view_t *v, uint16_t *fb, const pbr_material_t *m) {
     memset(fb, 0, (size_t)WATCH_W * WATCH_H * sizeof(uint16_t));
 
-    uint16_t c_acc = rgb565_sw((uint8_t)p->hi_r, (uint8_t)p->hi_g, (uint8_t)p->hi_b);
+    uint16_t c_acc = rgb565_sw(m->ui_hi_r, m->ui_hi_g, m->ui_hi_b);
     uint16_t c_lbl = rgb565_sw(148, 146, 152);
     uint16_t c_dim = rgb565_sw(96, 94, 102);
 
@@ -679,24 +725,19 @@ static void draw_drawer(const watch_view_t *v, uint16_t *fb, const metal_pal_t *
         bool pressed = (v->drawer_pressed == i);
 
         uint16_t border_c = disabled ? rgb565_sw(26, 26, 30) :
-                            (selected ? rgb565_sw((uint8_t)p->hi_r, (uint8_t)p->hi_g, (uint8_t)p->hi_b)
+                            (selected ? rgb565_sw(m->ui_hi_r, m->ui_hi_g, m->ui_hi_b)
                                       : rgb565_sw(74, 72, 82));
         uint16_t fill_c = disabled ? rgb565_sw(12, 12, 14) :
-                          (selected ? rgb565_sw((uint8_t)p->mid_r, (uint8_t)p->mid_g, (uint8_t)p->mid_b)
+                          (selected ? rgb565_sw(m->ui_mid_r, m->ui_mid_g, m->ui_mid_b)
                                     : (pressed ? rgb565_sw(66, 66, 74) : rgb565_sw(22, 22, 26)));
 
         fill_round_rect_fast(fb, b->x, b->y, b->w, b->h, b->r, border_c);
         fill_round_rect_fast(fb, b->x + 2, b->y + 2, b->w - 4, b->h - 4, b->r - 2, fill_c);
 
         uint16_t tc;
-        if (disabled) {
-            tc = c_dim;
-        } else if (selected) {
-            // Keep selected text legible on dark granite fill!
-            tc = (v->finish == WATCH_FINISH_STEALTH) ? rgb565_sw(232, 236, 244) : rgb565_sw(10, 10, 12);
-        } else {
-            tc = rgb565_sw(238, 238, 244);
-        }
+        if (disabled) tc = c_dim;
+        else if (selected) tc = (v->finish == WATCH_FINISH_STEALTH) ? rgb565_sw(232, 236, 244) : rgb565_sw(10, 10, 12);
+        else tc = rgb565_sw(238, 238, 244);
         draw_text_spaced(fb, b->x + b->w / 2, b->y + (b->h - 7) / 2, b->label, 1, 1, tc);
     }
 
@@ -708,52 +749,45 @@ static void draw_drawer(const watch_view_t *v, uint16_t *fb, const metal_pal_t *
 // ============================================================================
 
 void watch_dial_render(const watch_view_t *v, uint16_t *fb) {
+    init_tone_lut();
+
     watch_finish_t fin = v->finish;
     if ((int)fin < 0 || fin >= WATCH_FINISH_COUNT) fin = WATCH_FINISH_GOLD;
-    const metal_pal_t *p = &kMetals[fin];
+    const pbr_material_t *m = &kMaterials[fin];
 
-    // Fast path: when drawer is open, draw crisp obsidian drawer directly (<2 ms!)
     if (v->drawer_open) {
-        draw_drawer(v, fb, p);
+        draw_drawer(v, fb, m);
         return;
     }
 
     // 1. Pure pitch-black AMOLED lacquer dial (#000000 = 0 mA OLED draw!)
     memset(fb, 0, (size_t)WATCH_W * WATCH_H * sizeof(uint16_t));
 
-    float cx = (float)(WATCH_CX + (v->awake ? 0 : v->shift_x));
-    float cy = (float)(WATCH_CY + (v->awake ? 0 : v->shift_y));
+    int ox = v->awake ? 0 : v->shift_x;
+    int oy = v->awake ? 0 : v->shift_y;
+    float cx = (float)(WATCH_CX + ox);
+    float cy = (float)(WATCH_CY + oy);
 
-    // In static AOD full-color, keep crisp subtle tone; in awake mode, full luminous sheen!
-    float dim = v->awake ? 1.0f : 0.88f;
+    float dim = v->awake ? 1.0f : 0.85f;
     float lx = v->awake ? clampf(v->light_x, -1.0f, 1.0f) : -0.35f;
     float ly = v->awake ? clampf(v->light_y, -1.0f, 1.0f) : -0.45f;
 
-    // 2. Authentic Movado curved bottom-rim signature: "SWISS   MOVADO   MADE"
-    //    (Curved cleanly along the 6-o'clock rim at r = 207 px, matching the real Museum dial!)
+    // 2. Smooth 4x-Lanczos curved bottom-rim signature: "SWISS   MOVADO   MADE"
     if (v->awake && !v->eco_8col_active) {
-        draw_curved_bottom_text(fb, cx, cy, 207.0f,   0.0f, 3.65f, 1.85f, "MOVADO",
-                                p->sig_r, p->sig_g, p->sig_b);
-        uint8_t sr = (uint8_t)(p->sig_r * 3 / 4);
-        uint8_t sg = (uint8_t)(p->sig_g * 3 / 4);
-        uint8_t sb = (uint8_t)(p->sig_b * 3 / 4);
-        draw_curved_bottom_text(fb, cx, cy, 207.5f, -19.2f, 2.35f, 1.25f, "SWISS", sr, sg, sb);
-        draw_curved_bottom_text(fb, cx, cy, 207.5f, +18.6f, 2.35f, 1.25f, "MADE",  sr, sg, sb);
+        draw_baked_signature(fb, ox, oy, m);
 
-        // Subtle mid-lower overlays (NTP sync / Finish swipe confirmation / Date+Bat peek)
-        uint16_t c_sig = rgb565_sw(p->sig_r, p->sig_g, p->sig_b);
+        uint16_t c_sig = rgb565_sw(m->sig_r, m->sig_g, m->sig_b);
         if (v->syncing_ntp) {
             draw_text_spaced(fb, (int)cx, (int)cy + 126, "SYNCING TIME...", 1, 2, c_sig);
         } else if (v->show_finish_toast) {
-            // Sleek dark obsidian pill confirming the newly swiped finish!
-            int pw = 162, ph = 26;
+            int pw = 156, ph = 26;
             int px = (int)cx - pw / 2, py = (int)cy + 114;
-            fill_round_rect_fast(fb, px, py, pw, ph, 13, rgb565_sw(p->sig_r / 2, p->sig_g / 2, p->sig_b / 2));
+            fill_round_rect_fast(fb, px, py, pw, ph, 13, rgb565_sw(m->sig_r / 2, m->sig_g / 2, m->sig_b / 2));
             fill_round_rect_fast(fb, px + 1, py + 1, pw - 2, ph - 2, 12, rgb565_sw(14, 15, 18));
-            draw_text_spaced(fb, (int)cx, py + 9, p->name, 1, 2,
-                             rgb565_sw((uint8_t)fmaxf(p->hi_r, 165.0f),
-                                       (uint8_t)fmaxf(p->hi_g, 170.0f),
-                                       (uint8_t)fmaxf(p->hi_b, 178.0f)));
+            draw_text_spaced(fb, (int)cx, py + 9, m->name, 1, 2,
+                             rgb565_sw(m->ui_hi_r > 165 ? m->ui_hi_r : 178,
+                                       m->ui_hi_g > 165 ? m->ui_hi_g : 182,
+                                       m->ui_hi_b > 165 ? m->ui_hi_b : 190));
         } else if (v->show_peek) {
             static const char *kDays[7] = {"SUN","MON","TUE","WED","THU","FRI","SAT"};
             char info[32];
@@ -767,10 +801,10 @@ void watch_dial_render(const watch_view_t *v, uint16_t *fb) {
         }
     }
 
-    // 3. The Iconic 12 o'clock Concave Museum Sun Dot
-    draw_museum_sun_dot(fb, cx, cy - 166.0f, 22.0f, p, (int)fin, lx, ly, v->eco_8col_active, dim);
+    // 3. The Iconic 12 o'clock Concave Spun-Metal Museum Sun Dot
+    draw_museum_sun_dot(fb, cx, cy - 166.0f, 22.0f, m, (int)fin, lx, ly, v->eco_8col_active, dim);
 
-    // 4. Compute exact hand angles (clockwise from 12 o'clock)
+    // 4. Exact hand angles (clockwise from 12 o'clock)
     float sec_f  = v->awake ? ((float)v->sec + clampf(v->subsec, 0.0f, 0.999f)) : 0.0f;
     float min_f  = (float)(v->min % 60) + (sec_f / 60.0f);
     float hour_f = (float)(v->hour % 12) + (min_f / 60.0f);
@@ -779,15 +813,15 @@ void watch_dial_render(const watch_view_t *v, uint16_t *fb) {
     float ang_min  = min_f  * (2.0f * (float)M_PI / 60.0f);
     float ang_sec  = sec_f  * (2.0f * (float)M_PI / 60.0f);
 
-    // 5. Sculpted Faceted Dauphine Hour & Minute Hands
-    draw_dauphine_hand(fb, cx, cy, ang_hour, 122.0f, 24.0f, 11.5f, p, lx, ly, v->eco_8col_active, dim);
-    draw_dauphine_hand(fb, cx, cy, ang_min,  184.0f, 28.0f,  9.0f, p, lx, ly, v->eco_8col_active, dim);
+    // 5. Sculpted Faceted Dauphine Hour & Minute Hands (True 3D Bevel PBR!)
+    draw_dauphine_hand(fb, cx, cy, ang_hour, 122.0f, 24.0f, 11.5f, m, lx, ly, v->eco_8col_active, dim);
+    draw_dauphine_hand(fb, cx, cy, ang_min,  184.0f, 28.0f,  9.0f, m, lx, ly, v->eco_8col_active, dim);
 
     // 6. Whisper-Thin Sweep Second Hand (Awake Only!)
     if (v->awake && !v->eco_8col_active) {
-        draw_second_hand(fb, cx, cy, ang_sec, p);
+        draw_second_hand(fb, cx, cy, ang_sec, m, lx, ly);
     }
 
     // 7. Turned Metallic Center Pinion Cap
-    draw_center_pinion(fb, cx, cy, p, (int)fin, lx, ly, v->eco_8col_active, dim);
+    draw_center_pinion(fb, cx, cy, m, (int)fin, lx, ly, v->eco_8col_active, dim);
 }

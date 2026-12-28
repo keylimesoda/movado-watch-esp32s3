@@ -302,12 +302,14 @@ void app_main(void) {
     int64_t toast_until_us = 0;
     int64_t last_bat_us = last_activity_us;
 
-    // Touch gesture tracking (with 55ms release debounce so rapid swipes never split!)
+    // Touch gesture tracking (rock-solid separation between stationary Tap vs Swipe!)
     bool was_touching = false;
     int touch_x0 = 0, touch_y0 = 0, touch_last_x = 0, touch_last_y = 0;
+    int max_travel_px = 0;
     int64_t touch_down_us = 0;
     int64_t touch_last_seen_us = 0;
     bool gesture_consumed = false;
+    bool suppress_tap_only = false; // True for a wake touch: ignores stationary tap, STILL allows swipe!
 
     // Button edge & BOOT+PWR chord tracking
     bool prev_boot = false, prev_pwr = false;
@@ -353,9 +355,9 @@ void app_main(void) {
                     now_us = esp_timer_get_time();
                     last_activity_us = now_us;
                     if (w == WATCH_WAKE_BOOT) { s_view.drawer_open = true; drawer_dirty = true; }
-                    was_touching = true;
-                    gesture_consumed = true;
-                    touch_last_seen_us = now_us;
+                    was_touching = false;
+                    gesture_consumed = false;
+                    suppress_tap_only = (w == WATCH_WAKE_TOUCH);
                     prev_boot = watch_board_boot_pressed();
                     prev_pwr = watch_board_pwr_pressed();
                     continue;
@@ -369,7 +371,7 @@ void app_main(void) {
         prev_boot = boot_dn;
         prev_pwr = pwr_dn;
 
-        // --- 2. Touch Gestures & Drawer Controls (debounced + instant live swipe!) ---
+        // --- 2. Touch Gestures & Drawer Controls (zero Tap/Swipe confusion!) ---
         watch_touch_t t;
         watch_board_poll_touch(&t);
         if (t.touching) {
@@ -379,6 +381,7 @@ void app_main(void) {
                 was_touching = true;
                 touch_x0 = touch_last_x = t.x;
                 touch_y0 = touch_last_y = t.y;
+                max_travel_px = 0;
                 touch_down_us = now_us;
                 gesture_consumed = false;
                 if (s_view.drawer_open) {
@@ -390,6 +393,9 @@ void app_main(void) {
                 touch_last_y = t.y;
                 int dx = touch_last_x - touch_x0;
                 int dy = touch_last_y - touch_y0;
+                int tr = (abs(dx) > abs(dy)) ? abs(dx) : abs(dy);
+                if (tr > max_travel_px) max_travel_px = tr;
+
                 if (s_view.drawer_open) {
                     int hp = (int)watch_drawer_hit(t.x, t.y);
                     if (hp != s_view.drawer_pressed) {
@@ -397,7 +403,7 @@ void app_main(void) {
                         drawer_dirty = true;
                     }
                 } else if (!gesture_consumed) {
-                    if (abs(dx) >= 48 && abs(dx) > (int)(abs(dy) * 1.15f)) {
+                    if (abs(dx) >= 38 && abs(dx) > (int)(abs(dy) * 1.15f)) {
                         // Immediate live horizontal swipe -> cycles collector finishes under your finger!
                         int dir = (dx < 0) ? 1 : (WATCH_FINISH_COUNT - 1);
                         s_view.finish = (watch_finish_t)((s_view.finish + dir) % WATCH_FINISH_COUNT);
@@ -406,17 +412,19 @@ void app_main(void) {
                         s_view.show_finish_toast = true;
                         toast_until_us = now_us + 2000000LL;
                         gesture_consumed = true;
-                    } else if (dy <= -52 && abs(dy) > (int)(abs(dx) * 1.15f)) {
+                        suppress_tap_only = false;
+                    } else if (dy <= -46 && abs(dy) > (int)(abs(dx) * 1.15f)) {
                         // Immediate live swipe UP -> opens Control & App Switcher Drawer!
                         s_view.drawer_open = true;
                         s_view.drawer_pressed = WD_NONE;
                         s_view.show_finish_toast = false;
                         drawer_dirty = true;
                         gesture_consumed = true;
-                    } else if ((now_us - touch_down_us) > 450000LL &&
-                               abs(dx) < 28 && abs(dy) < 28) {
-                        // Long press opens Control & App Switcher Drawer
+                        suppress_tap_only = false;
+                    } else if ((now_us - touch_down_us) > 480000LL && max_travel_px < 20) {
+                        // Stationary long press opens Control & App Switcher Drawer
                         gesture_consumed = true;
+                        suppress_tap_only = false;
                         s_view.drawer_open = true;
                         s_view.drawer_pressed = WD_NONE;
                         s_view.show_finish_toast = false;
@@ -429,6 +437,7 @@ void app_main(void) {
             was_touching = false;
             int dx = touch_last_x - touch_x0;
             int dy = touch_last_y - touch_y0;
+            int64_t dur_us = touch_last_seen_us - touch_down_us;
             if (s_view.drawer_open && !gesture_consumed) {
                 watch_drawer_btn_t hit = watch_drawer_hit(touch_last_x, touch_last_y);
                 s_view.drawer_pressed = WD_NONE;
@@ -451,18 +460,19 @@ void app_main(void) {
                     if (w == WATCH_WAKE_BOOT) { s_view.drawer_open = true; drawer_dirty = true; }
                     was_touching = false;
                     gesture_consumed = false;
+                    suppress_tap_only = (w == WATCH_WAKE_TOUCH);
                     continue;
                 } else if (hit >= WD_OTA_HEX && hit <= WD_OTA_MUSE) {
                     watch_board_switch_to_slot(hit - WD_OTA_HEX);
                 }
             } else if (!gesture_consumed) {
-                if (dy <= -38 && abs(dy) > (int)(abs(dx) * 1.2f)) {
+                if (dy <= -34 && abs(dy) > (int)(abs(dx) * 1.2f)) {
                     // Quick flick UP -> Drawer
                     s_view.drawer_open = true;
                     s_view.drawer_pressed = WD_NONE;
                     s_view.show_finish_toast = false;
                     drawer_dirty = true;
-                } else if (abs(dx) >= 34 && abs(dx) > (int)(abs(dy) * 1.2f)) {
+                } else if (abs(dx) >= 28 && abs(dx) > (int)(abs(dy) * 1.2f)) {
                     // Quick horizontal flick -> Cycle finishes!
                     int dir = (dx < 0) ? 1 : (WATCH_FINISH_COUNT - 1);
                     s_view.finish = (watch_finish_t)((s_view.finish + dir) % WATCH_FINISH_COUNT);
@@ -470,8 +480,8 @@ void app_main(void) {
                     s_view.show_peek = false;
                     s_view.show_finish_toast = true;
                     toast_until_us = now_us + 2000000LL;
-                } else if (abs(dx) < 28 && abs(dy) < 28) {
-                    // Crisp tap toggles fleeting Date + Battery micro-peek
+                } else if (!suppress_tap_only && max_travel_px <= 16 && dur_us <= 320000LL) {
+                    // Strictly stationary quick tap -> toggle fleeting Date + Battery peek!
                     s_view.show_finish_toast = false;
                     if (s_view.show_peek) {
                         s_view.show_peek = false;
@@ -482,6 +492,7 @@ void app_main(void) {
                     }
                 }
             }
+            suppress_tap_only = false;
             last_activity_us = now_us;
         }
 
@@ -499,9 +510,9 @@ void app_main(void) {
             now_us = esp_timer_get_time();
             last_activity_us = now_us;
             if (w == WATCH_WAKE_BOOT) { s_view.drawer_open = true; drawer_dirty = true; }
-            was_touching = (w == WATCH_WAKE_TOUCH);
-            gesture_consumed = was_touching;
-            touch_last_seen_us = now_us;
+            was_touching = false;
+            gesture_consumed = false;
+            suppress_tap_only = (w == WATCH_WAKE_TOUCH);
             continue;
         }
 

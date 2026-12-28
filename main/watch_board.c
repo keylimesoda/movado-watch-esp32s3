@@ -116,7 +116,9 @@ void watch_board_disp_sleep(bool sleep_in) {
 static esp_lcd_touch_handle_t s_touch;
 static volatile bool s_touch_irq = true;
 static bool s_touch_down = false;
+static int s_last_tx = 0, s_last_ty = 0;
 static int64_t s_touch_last_poll = 0;
+static int64_t s_touch_valid_us = 0;
 
 static void IRAM_ATTR touch_isr(void *arg) {
     (void)arg;
@@ -127,21 +129,29 @@ void watch_board_poll_touch(watch_touch_t *out) {
     out->touching = false;
     if (!s_touch) return;
     int64_t now = esp_timer_get_time();
-    if (s_touch_irq || s_touch_down || (now - s_touch_last_poll) > 15000) {
+    if (s_touch_irq || s_touch_down || (now - s_touch_last_poll) > 12000) {
         s_touch_irq = false;
         s_touch_last_poll = now;
         if (esp_lcd_touch_read_data(s_touch) == ESP_OK) {
             esp_lcd_touch_point_data_t pt;
             uint8_t n = 0;
             if (esp_lcd_touch_get_data(s_touch, &pt, &n, 1) == ESP_OK && n > 0) {
-                out->touching = true;
-                out->x = pt.x;
-                out->y = pt.y;
+                s_last_tx = pt.x;
+                s_last_ty = pt.y;
                 s_touch_down = true;
+                s_touch_valid_us = now;
             } else {
                 s_touch_down = false;
             }
+        } else if (s_touch_down && (now - s_touch_valid_us) > 90000) {
+            // Only drop cached touch after 90ms of consecutive I2C errors
+            s_touch_down = false;
         }
+    }
+    if (s_touch_down) {
+        out->touching = true;
+        out->x = s_last_tx;
+        out->y = s_last_ty;
     }
 }
 

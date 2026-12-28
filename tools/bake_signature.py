@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""
+Pre-bakes a 4x Lanczos-supersampled curved bottom-rim Movado Museum signature
+("SWISS   MOVADO   MADE") into a compact C alpha-mask header for ESP32-S3.
+
+Uses:
+  - Marcellus Regular (SIL OFL) for flared humanist display "MOVADO"
+  - Noto Sans Medium (SIL OFL) for crisp geometric "SWISS" / "MADE"
+"""
+import math
+import os
+from PIL import Image, ImageDraw, ImageFont
+
+W, H = 466, 466
+SS = 4
+SW, SH = W * SS, H * SS
+CX, CY = SW / 2.0, SH / 2.0
+
+MARCELLUS_TTF = "/tmp/Marcellus-Regular.ttf"
+SANS_TTF = "/usr/share/fonts/noto/NotoSans-Medium.ttf"
+
+def draw_curved_word(canvas: Image.Image, text: str, font_path: str, font_px: float,
+                     r_arc_px: float, center_deg: float, track_extra_px: float,
+                     intensity: float = 1.0):
+    """Draw `text` curved along the bottom rim (6 o'clock = 0 deg, - = left, + = right)."""
+    font = ImageFont.truetype(font_path, int(round(font_px * SS)))
+    r_arc = r_arc_px * SS
+    track = track_extra_px * SS
+
+    # Measure each glyph advance so spacing follows true typographic kerning + tracking!
+    advs = []
+    for ch in text:
+        bbox = font.getbbox(ch)
+        w = max(1.0, (bbox[2] - bbox[0])) if bbox else font_px * SS * 0.5
+        advs.append(w)
+
+    total_arc_len = sum(advs) + track * (len(text) - 1)
+    # Angular position of each glyph center
+    cur = -total_arc_len * 0.5
+    for idx, ch in enumerate(text):
+        w = advs[idx]
+        mid = cur + w * 0.5
+        cur += w + track
+
+        theta = math.radians(center_deg) + (mid / r_arc)
+        # Position on bottom circle (6 o'clock = +Y)
+        gx = CX + r_arc * math.sin(theta)
+        gy = CY + r_arc * math.cos(theta)
+
+        # Render single glyph centered on a small transparent RGBA scratch pad
+        pad = int(round(font_px * SS * 2.2))
+        gimg = Image.new("L", (pad, pad), 0)
+        gd = ImageDraw.Draw(gimg)
+        gd.text((pad / 2.0, pad / 2.0), ch, fill=int(round(255 * intensity)), font=font, anchor="mm")
+
+        # Rotate glyph tangent to bottom rim!
+        # At theta > 0 (right side, 5 o'clock), tangent tilts UP-right -> rotate CCW by +deg!
+        # PIL rotate(+angle) rotates counter-clockwise!
+        rot_deg = math.degrees(theta)
+        rimg = gimg.rotate(rot_deg, resample=Image.BICUBIC, expand=False)
+
+        x0 = int(round(gx - pad / 2.0))
+        y0 = int(round(gy - pad / 2.0))
+        # Alpha-max composite onto grayscale canvas
+        region = canvas.crop((x0, y0, x0 + pad, y0 + pad))
+        out = Image.composite(rimg, region, rimg)
+        # Better: additive clamp so anti-aliased edges never darken neighbors
+        r_px = rimg.load()
+        c_px = canvas.load()
+        for j in range(pad):
+            py = y0 + j
+            if 0 <= py < SH:
+                for i in range(pad):
+                    px = x0 + i
+                    if 0 <= px < SW:
+                        v = r_px[i, j]
+                        if v > c_px[px, py]:
+                            c_px[px, py] = v
+
+def main():
+    hi = Image.new("L", (SW, SH), 0)
+
+    # Match real Movado Museum Classic bottom-rim proportions (from reference photo):
+    #   MOVADO: centered at 6 o'clock, subtle flared humanist caps (~14.2 px tall at 466px dial)
+    #   SWISS:  left arc (~-19.5 deg), clean sans (~9.2 px tall)
+    #   MADE:   right arc (~+19.2 deg), clean sans (~9.2 px tall)
+    R_ARC = 208.0
+    draw_curved_word(hi, "MOVADO", MARCELLUS_TTF, font_px=15.6, r_arc_px=R_ARC,
+                     center_deg=0.0, track_extra_px=3.0, intensity=1.00)
+    draw_curved_word(hi, "SWISS", SANS_TTF, font_px=9.6, r_arc_px=R_ARC + 2.6,
+                     center_deg=-21.0, track_extra_px=1.6, intensity=0.82)
+    draw_curved_word(hi, "MADE", SANS_TTF, font_px=9.6, r_arc_px=R_ARC + 2.6,
+                     center_deg=+20.6, track_extra_px=1.6, intensity=0.82)
+
+    # High-quality 4x Lanczos downsample to native 466x466
+    lo = hi.resize((W, H), resample=Image.LANCZOS)
+
+    # Save visual preview zoomed into the bottom half of the dial
+    prev = Image.new("RGB", (W, H), (0, 0, 0))
+    p_px = prev.load()
+    l_px = lo.load()
+    for y in range(H):
+        for x in range(W):
+            dx, dy = x - W // 2, y - H // 2
+            if dx * dx + dy * dy > 232 * 232:
+                p_px[x, y] = (18, 18, 20)
+            else:
+                a = l_px[x, y]
+                if a:
+                    v = int(a * 178 / 255)
+                    p_px[x, y] = (v, int(v * 1.01), min(255, int(v * 1.05)))
+    prev.crop((90, 385, 376, 466)).resize((572, 162), Image.NEAREST).save("/tmp/sig_preview.png")
+
+    # Find tight non-zero bounding box
+    bbox = lo.getbbox()
+    x0, y0, x1, y1 = bbox
+    bw, bh = x1 - x0, y1 - y0
+    crop = lo.crop(bbox)
+    raw = list(crop.getdata())
+
+    out_path = "/home/ric/esp32/movado_watch/main/watch_sig_mask.h"
+    with open(out_path, "w") as f:
+        f.write("#pragma once\n#include <stdint.h>\n\n")
+        f.write("// Auto-generated by tools/bake_signature.py (4x Lanczos supersampled)\n")
+        f.write("// Curved bottom-rim signature: SWISS   MOVADO   MADE\n")
+        f.write("// Fonts: Marcellus Regular (OFL) + Noto Sans Medium (OFL)\n")
+        f.write(f"#define WATCH_SIG_X0 {x0}\n")
+        f.write(f"#define WATCH_SIG_Y0 {y0}\n")
+        f.write(f"#define WATCH_SIG_W  {bw}\n")
+        f.write(f"#define WATCH_SIG_H  {bh}\n\n")
+        f.write(f"static const uint8_t kWatchSigAlpha[{bw * bh}] = {{\n")
+        for r in range(bh):
+            row_vals = raw[r * bw:(r + 1) * bw]
+            f.write("    " + ",".join(str(v) for v in row_vals) + ",\n")
+        f.write("};\n")
+    print(f"Baked {out_path}: bbox=({x0},{y0})..({x1},{y1}) = {bw}x{bh} ({bw*bh} bytes)")
+
+if __name__ == "__main__":
+    main()
