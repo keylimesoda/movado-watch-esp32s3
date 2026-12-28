@@ -194,14 +194,76 @@ static const metal_pal_t kMetals[WATCH_FINISH_COUNT] = {
         .eco_r = 255, .eco_g = 255, .eco_b = 0,     // Warm gold in 8-color mode
     },
     [WATCH_FINISH_STEALTH] = {
-        .name = "STEALTH",
-        .hi_r  = 186.0f, .hi_g  = 194.0f, .hi_b  = 206.0f,
-        .mid_r = 112.0f, .mid_g = 118.0f, .mid_b = 128.0f,
-        .sh_r  =  46.0f, .sh_g  =  50.0f, .sh_b  =  58.0f,
-        .sig_r =  78, .sig_g =  82, .sig_b =  92,
+        .name = "STEALTH GRANITE",
+        .hi_r  =  96.0f, .hi_g  = 100.0f, .hi_b  = 110.0f,
+        .mid_r =  36.0f, .mid_g =  39.0f, .mid_b =  46.0f,
+        .sh_r  =  13.0f, .sh_g  =  14.0f, .sh_b  =  18.0f,
+        .sig_r = 148, .sig_g = 154, .sig_b = 164,
         .eco_r =   0, .eco_g = 255, .eco_b = 255,   // Cool luminous cyan-silver in 8-color mode
     },
 };
+
+// Curved bottom-rim horological signature renderer ("SWISS   MOVADO   MADE")
+// Renders anti-aliased (2x2 supersampled) glyphs tangent to a circular arc at radius `r_arc`
+// `center_deg = 0` is 6 o'clock; negative = left toward 7 o'clock; positive = right toward 5 o'clock.
+static void draw_curved_bottom_text(uint16_t *fb, float cx, float cy, float r_arc,
+                                    float center_deg, float step_deg, float scale,
+                                    const char *s, uint8_t cr, uint8_t cg, uint8_t cb) {
+    int n = (int)strlen(s);
+    if (n <= 0) return;
+    float start_deg = center_deg - 0.5f * (float)(n - 1) * step_deg;
+    const float gw = 5.0f * scale;
+    const float gh = 7.0f * scale;
+    const float half_gw = gw * 0.5f;
+    const float half_gh = gh * 0.5f;
+    const float inv_scale = 1.0f / scale;
+
+    for (int i = 0; i < n; i++) {
+        if (s[i] == ' ') continue;
+        const uint8_t *g = find_glyph(s[i]);
+        float deg = start_deg + (float)i * step_deg;
+        float th = deg * ((float)M_PI / 180.0f);
+        float st = sinf(th), ct = cosf(th);
+        // Glyph center on bottom arc (6 o'clock = +Y)
+        float gcx = cx + r_arc * st;
+        float gcy = cy + r_arc * ct;
+        // Tangent vector (left-to-right along bottom rim) & outward radial ("down")
+        float tx = ct, ty = -st;
+        float rx = st, ry =  ct;
+
+        int pad = (int)ceilf(sqrtf(half_gw * half_gw + half_gh * half_gh)) + 2;
+        int x0 = (int)floorf(gcx) - pad, x1 = (int)ceilf(gcx) + pad;
+        int y0 = (int)floorf(gcy) - pad, y1 = (int)ceilf(gcy) + pad;
+        if (x0 < 0) x0 = 0;
+        if (x1 >= WATCH_W) x1 = WATCH_W - 1;
+        if (y0 < 0) y0 = 0;
+        if (y1 >= WATCH_H) y1 = WATCH_H - 1;
+
+        for (int py = y0; py <= y1; py++) {
+            uint16_t *row = fb + py * WATCH_W;
+            for (int px = x0; px <= x1; px++) {
+                // 2x2 sub-pixel supersampling for watchmaker-crisp curved letters
+                int hits = 0;
+                for (int sy = 0; sy < 2; sy++) {
+                    float ddy = ((float)py + (sy ? 0.25f : -0.25f)) - gcy;
+                    for (int sx = 0; sx < 2; sx++) {
+                        float ddx = ((float)px + (sx ? 0.25f : -0.25f)) - gcx;
+                        float u = (ddx * tx + ddy * ty + half_gw) * inv_scale;
+                        float v = (ddx * rx + ddy * ry + half_gh) * inv_scale;
+                        int iu = (int)floorf(u);
+                        int iv = (int)floorf(v);
+                        if ((unsigned)iu < 5u && (unsigned)iv < 7u) {
+                            if (g[iv] & (1u << (4 - iu))) hits++;
+                        }
+                    }
+                }
+                if (hits > 0) {
+                    row[px] = blend565_sw(row[px], cr, cg, cb, (float)hits * 0.25f);
+                }
+            }
+        }
+    }
+}
 
 // ============================================================================
 // 1. Iconic 12 o'clock Concave Spun-Metal Museum Sun Dot
@@ -287,9 +349,27 @@ static void draw_museum_sun_dot(uint16_t *fb, float cx, float cy, float rad,
                     gg = p->mid_g + (p->hi_g - p->mid_g) * t;
                     bb = p->mid_b + (p->hi_b - p->mid_b) * t;
                 }
-                rr = clampf((rr + spec * 120.0f) * dim * cov, 0.0f, 255.0f);
-                gg = clampf((gg + spec * 115.0f) * dim * cov, 0.0f, 255.0f);
-                bb = clampf((bb + spec * 105.0f) * dim * cov, 0.0f, 255.0f);
+                // Scale specular gleam proportionally to finish brightness so Dark Granite stays stealthy!
+                float spec_k = p->hi_r / 255.0f;
+                float spec_boost = (fin_id == WATCH_FINISH_STEALTH)
+                                       ? (spec * 32.0f)
+                                       : (spec * 115.0f * spec_k);
+                // On Stealth Granite, preserve a dark obsidian interior + crisp directional upper rim glint
+                if (fin_id == WATCH_FINISH_STEALTH) {
+                    rr *= 0.78f; gg *= 0.78f; bb *= 0.80f;
+                    if (u > 0.84f) {
+                        float rim_arc = clampf(0.55f - 0.65f * (dx * ldx + dy * ldy) / rad, 0.08f, 1.0f);
+                        float rim_w = 1.0f - fabsf(u - 0.93f) / 0.10f;
+                        if (rim_w > 0.0f) {
+                            rr += rim_w * rim_arc * 68.0f;
+                            gg += rim_w * rim_arc * 72.0f;
+                            bb += rim_w * rim_arc * 80.0f;
+                        }
+                    }
+                }
+                rr = clampf((rr + spec_boost) * dim * cov, 0.0f, 255.0f);
+                gg = clampf((gg + spec_boost * 0.96f) * dim * cov, 0.0f, 255.0f);
+                bb = clampf((bb + spec_boost * 0.90f) * dim * cov, 0.0f, 255.0f);
                 s_sun_spr[j * SUN_SPR_SZ + i] = rgb565_sw((uint8_t)rr, (uint8_t)gg, (uint8_t)bb);
             }
         }
@@ -436,7 +516,7 @@ static void draw_second_hand(uint16_t *fb, float cx, float cy, float angle_rad,
     float fy = -cosf(angle_rad);
     float rx = cosf(angle_rad);
     float ry = sinf(angle_rad);
-    const float len = 194.0f;
+    const float len = 186.0f;
     const float tail = 34.0f;
 
     float x_a = cx - fx * tail, y_a = cy - fy * tail;
@@ -479,7 +559,7 @@ static void draw_second_hand(uint16_t *fb, float cx, float cy, float angle_rad,
 // ============================================================================
 
 static void draw_center_pinion(uint16_t *fb, float cx, float cy, const metal_pal_t *p,
-                               float lx, float ly, bool eco_8col, float dim) {
+                               int fin_id, float lx, float ly, bool eco_8col, float dim) {
     const float rad = 9.0f;
     int x0 = (int)(cx - rad - 2.0f), x1 = (int)(cx + rad + 2.0f);
     int y0 = (int)(cy - rad - 2.0f), y1 = (int)(cy + rad + 2.0f);
@@ -497,12 +577,18 @@ static void draw_center_pinion(uint16_t *fb, float cx, float cy, const metal_pal
                 continue;
             }
             float cov = clampf(rad - d + 0.5f, 0.0f, 1.0f);
-            // Domed polished pinion cap with tiny dark center jewel arbor
-            if (d < 2.6f) {
-                float jc = clampf(2.6f - d, 0.0f, 1.0f);
-                row[x] = blend565_sw(row[x], (uint8_t)(p->sh_r * 0.5f * dim),
-                                     (uint8_t)(p->sh_g * 0.5f * dim),
-                                     (uint8_t)(p->sh_b * 0.5f * dim), jc);
+            // Domed polished pinion cap with signature micro-arbor pinpoint
+            if (d < 2.4f) {
+                float jc = clampf(2.4f - d, 0.0f, 1.0f);
+                if (fin_id == WATCH_FINISH_STEALTH) {
+                    // Authentic subtle silver-steel arbor pinpoint in dark PVD cap
+                    row[x] = blend565_sw(row[x], (uint8_t)(168.0f * dim),
+                                         (uint8_t)(174.0f * dim), (uint8_t)(184.0f * dim), jc);
+                } else {
+                    row[x] = blend565_sw(row[x], (uint8_t)(p->sh_r * 0.5f * dim),
+                                         (uint8_t)(p->sh_g * 0.5f * dim),
+                                         (uint8_t)(p->sh_b * 0.5f * dim), jc);
+                }
             } else {
                 float nx = dx / rad * 0.7f, ny = dy / rad * 0.7f;
                 float nz = sqrtf(fmaxf(0.1f, 1.0f - nx * nx - ny * ny));
@@ -602,7 +688,15 @@ static void draw_drawer(const watch_view_t *v, uint16_t *fb, const metal_pal_t *
         fill_round_rect_fast(fb, b->x, b->y, b->w, b->h, b->r, border_c);
         fill_round_rect_fast(fb, b->x + 2, b->y + 2, b->w - 4, b->h - 4, b->r - 2, fill_c);
 
-        uint16_t tc = disabled ? c_dim : (selected ? rgb565_sw(10, 10, 12) : rgb565_sw(238, 238, 244));
+        uint16_t tc;
+        if (disabled) {
+            tc = c_dim;
+        } else if (selected) {
+            // Keep selected text legible on dark granite fill!
+            tc = (v->finish == WATCH_FINISH_STEALTH) ? rgb565_sw(232, 236, 244) : rgb565_sw(10, 10, 12);
+        } else {
+            tc = rgb565_sw(238, 238, 244);
+        }
         draw_text_spaced(fb, b->x + b->w / 2, b->y + (b->h - 7) / 2, b->label, 1, 1, tc);
     }
 
@@ -635,11 +729,31 @@ void watch_dial_render(const watch_view_t *v, uint16_t *fb) {
     float lx = v->awake ? clampf(v->light_x, -1.0f, 1.0f) : -0.35f;
     float ly = v->awake ? clampf(v->light_y, -1.0f, 1.0f) : -0.45f;
 
-    // 2. Whisper-subtle 6 o'clock micro-signature (awake only — pure void in AOD!)
+    // 2. Authentic Movado curved bottom-rim signature: "SWISS   MOVADO   MADE"
+    //    (Curved cleanly along the 6-o'clock rim at r = 207 px, matching the real Museum dial!)
     if (v->awake && !v->eco_8col_active) {
+        draw_curved_bottom_text(fb, cx, cy, 207.0f,   0.0f, 3.65f, 1.85f, "MOVADO",
+                                p->sig_r, p->sig_g, p->sig_b);
+        uint8_t sr = (uint8_t)(p->sig_r * 3 / 4);
+        uint8_t sg = (uint8_t)(p->sig_g * 3 / 4);
+        uint8_t sb = (uint8_t)(p->sig_b * 3 / 4);
+        draw_curved_bottom_text(fb, cx, cy, 207.5f, -19.2f, 2.35f, 1.25f, "SWISS", sr, sg, sb);
+        draw_curved_bottom_text(fb, cx, cy, 207.5f, +18.6f, 2.35f, 1.25f, "MADE",  sr, sg, sb);
+
+        // Subtle mid-lower overlays (NTP sync / Finish swipe confirmation / Date+Bat peek)
         uint16_t c_sig = rgb565_sw(p->sig_r, p->sig_g, p->sig_b);
         if (v->syncing_ntp) {
-            draw_text_spaced(fb, (int)cx, (int)cy + 132, "SYNCING TIME...", 1, 2, c_sig);
+            draw_text_spaced(fb, (int)cx, (int)cy + 126, "SYNCING TIME...", 1, 2, c_sig);
+        } else if (v->show_finish_toast) {
+            // Sleek dark obsidian pill confirming the newly swiped finish!
+            int pw = 162, ph = 26;
+            int px = (int)cx - pw / 2, py = (int)cy + 114;
+            fill_round_rect_fast(fb, px, py, pw, ph, 13, rgb565_sw(p->sig_r / 2, p->sig_g / 2, p->sig_b / 2));
+            fill_round_rect_fast(fb, px + 1, py + 1, pw - 2, ph - 2, 12, rgb565_sw(14, 15, 18));
+            draw_text_spaced(fb, (int)cx, py + 9, p->name, 1, 2,
+                             rgb565_sw((uint8_t)fmaxf(p->hi_r, 165.0f),
+                                       (uint8_t)fmaxf(p->hi_g, 170.0f),
+                                       (uint8_t)fmaxf(p->hi_b, 178.0f)));
         } else if (v->show_peek) {
             static const char *kDays[7] = {"SUN","MON","TUE","WED","THU","FRI","SAT"};
             char info[32];
@@ -649,16 +763,12 @@ void watch_dial_render(const watch_view_t *v, uint16_t *fb) {
             } else {
                 snprintf(info, sizeof(info), "%s %02d", kDays[wd], v->mday);
             }
-            draw_text_spaced(fb, (int)cx, (int)cy + 128, info, 1, 2, c_sig);
-            draw_text_spaced(fb, (int)cx, (int)cy + 144, p->name, 1, 3, rgb565_sw(p->sig_r * 2 / 3, p->sig_g * 2 / 3, p->sig_b * 2 / 3));
-        } else {
-            draw_text_spaced(fb, (int)cx, (int)cy + 130, "MOVADO", 1, 4, c_sig);
-            draw_text_spaced(fb, (int)cx, (int)cy + 144, "SWISS", 1, 3, rgb565_sw(p->sig_r * 2 / 3, p->sig_g * 2 / 3, p->sig_b * 2 / 3));
+            draw_text_spaced(fb, (int)cx, (int)cy + 124, info, 1, 2, c_sig);
         }
     }
 
     // 3. The Iconic 12 o'clock Concave Museum Sun Dot
-    draw_museum_sun_dot(fb, cx, cy - 160.0f, 21.5f, p, (int)fin, lx, ly, v->eco_8col_active, dim);
+    draw_museum_sun_dot(fb, cx, cy - 166.0f, 22.0f, p, (int)fin, lx, ly, v->eco_8col_active, dim);
 
     // 4. Compute exact hand angles (clockwise from 12 o'clock)
     float sec_f  = v->awake ? ((float)v->sec + clampf(v->subsec, 0.0f, 0.999f)) : 0.0f;
@@ -679,5 +789,5 @@ void watch_dial_render(const watch_view_t *v, uint16_t *fb) {
     }
 
     // 7. Turned Metallic Center Pinion Cap
-    draw_center_pinion(fb, cx, cy, p, lx, ly, v->eco_8col_active, dim);
+    draw_center_pinion(fb, cx, cy, p, (int)fin, lx, ly, v->eco_8col_active, dim);
 }

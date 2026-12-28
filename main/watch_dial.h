@@ -40,7 +40,8 @@ typedef struct {
     watch_idle_mode_t idle_mode;
     bool awake;              // true = active luster + sweep sec; false = static 2-hand AOD
     bool eco_8col_active;    // true when rendering 1-bit-calibrated silhouette for CO5300 0x39
-    bool show_peek;          // fleeting date/battery micro-peek at 6 o'clock on tap
+    bool show_peek;          // fleeting date/battery micro-peek on tap
+    bool show_finish_toast;  // brief finish name pill right after swiping finishes
     bool drawer_open;        // smoked-glass settings & app-switcher drawer
     int  drawer_pressed;     // pressed button ID (-1 = none)
     bool syncing_ntp;        // subtle pulsing indicator while syncing Wi-Fi NTP
