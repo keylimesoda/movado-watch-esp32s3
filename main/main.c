@@ -239,12 +239,11 @@ static watch_wake_t run_low_power_sleep_loop(void) {
         break;
     }
 
-    // Restore full luminous Awake Mode cleanly!
+    // Restore full luminous Awake Mode cleanly! (IMU stays off — locked studio light saves power & I2C!)
     s_view.awake = true;
     s_view.eco_8col_active = false;
     s_view.shift_x = 0;
     s_view.shift_y = 0;
-    watch_board_imu_enable(true);
     watch_board_battery_read(&s_view.battery_pct, &s_view.usb_in);
     refresh_clock_fields();
 
@@ -282,6 +281,7 @@ void app_main(void) {
 
     prefs_load();
     ESP_ERROR_CHECK(watch_board_init());
+    watch_board_imu_enable(false); // Locked studio light -> IMU off (saves power & frees I2C for touch!)
 
     for (int i = 0; i < 4; i++) {
         s_view.slot_valid[i] = watch_board_slot_valid(i);
@@ -304,8 +304,7 @@ void app_main(void) {
     watch_nav_init(&nav, start_us);
     int64_t last_bat_us = start_us;
 
-    // Smooth IMU light vector filter + drawer dirty tracking
-    float filt_lx = -0.40f, filt_ly = -0.35f;
+    // Drawer dirty tracking (zero IMU polling -> I2C bus 100% dedicated to snappy CST9217 swipes!)
     bool prev_drawer_open = false;
     int prev_drawer_pressed = WD_NONE;
     int prev_drawer_min = -1;
@@ -367,16 +366,6 @@ void app_main(void) {
             vTaskDelay(pdMS_TO_TICKS(10)); // 100 Hz instant touch polling!
         } else {
             prev_drawer_open = false;
-            watch_imu_t imu;
-            watch_board_poll_imu(&imu);
-            if (imu.ok) {
-                float tx = -0.35f + imu.ax * 0.95f;
-                float ty = -0.35f + imu.ay * 0.95f;
-                filt_lx = filt_lx * 0.78f + tx * 0.22f;
-                filt_ly = filt_ly * 0.78f + ty * 0.22f;
-                s_view.light_x = filt_lx;
-                s_view.light_y = filt_ly;
-            }
             render_and_present();
             vTaskDelay(pdMS_TO_TICKS(5));
         }
