@@ -1,0 +1,11 @@
+build/
+sdkconfig
+sdkconfig.old
+managed_components/
+tests/out/
+*.o
+*.elf
+*.bin
+.DS_Store
+*.swp
+*~
