@@ -117,6 +117,7 @@ static esp_lcd_touch_handle_t s_touch;
 static volatile bool s_touch_irq = false;
 static bool s_touch_down = false;
 static int s_last_tx = 0, s_last_ty = 0;
+static int64_t s_touch_last_poll = 0;
 static int64_t s_touch_valid_us = 0;
 
 static void IRAM_ATTR touch_isr(void *arg) {
@@ -168,8 +169,9 @@ void watch_board_poll_touch(watch_touch_t *out) {
     // Only hit I2C when INT actually fired or while a finger is actively held down
     // (also check raw INT low level in case an edge happened during display DMA!)
     bool int_active = (gpio_get_level(PIN_TP_INT) == 0);
-    if (s_touch_irq || int_active || s_touch_down) {
+    if (s_touch_irq || int_active || s_touch_down || (now - s_touch_last_poll) > 60000) {
         s_touch_irq = false;
+        s_touch_last_poll = now;
         if (esp_lcd_touch_read_data(s_touch) == ESP_OK) {
             esp_lcd_touch_point_data_t pt;
             uint8_t n = 0;
@@ -339,6 +341,9 @@ watch_wake_t watch_board_light_sleep(uint64_t sleep_us) {
     gpio_wakeup_disable(PIN_BOOT_BTN);
     gpio_wakeup_disable(PIN_PWR_BTN);
     if (s_touch) {
+        // CRITICAL: gpio_wakeup_disable() clears int_type to GPIO_INTR_DISABLE!
+        // Must explicitly restore GPIO_INTR_NEGEDGE so touch_isr keeps firing after Light Sleep!
+        gpio_set_intr_type(PIN_TP_INT, GPIO_INTR_NEGEDGE);
         s_touch_irq = true;
         gpio_intr_enable(PIN_TP_INT);
     }

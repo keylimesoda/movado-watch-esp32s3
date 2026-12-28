@@ -252,14 +252,14 @@ static watch_wake_t run_low_power_sleep_loop(void) {
         watch_board_brightness(0);
         watch_board_disp_sleep(false);
         render_and_present();
-        ramp_brightness(0, BRI_AWAKE, 8, 16);
+        ramp_brightness(0, BRI_AWAKE, 4, 10);
     } else if (in_eco_now) {
         watch_board_idle_mode(false);
         render_and_present();
-        ramp_brightness(BRI_AOD_ECO8, BRI_AWAKE, 8, 16);
+        ramp_brightness(BRI_AOD_ECO8, BRI_AWAKE, 4, 10);
     } else {
         render_and_present();
-        ramp_brightness(BRI_AOD_FULL, BRI_AWAKE, 8, 16);
+        ramp_brightness(BRI_AOD_FULL, BRI_AWAKE, 4, 10);
     }
     return wake;
 }

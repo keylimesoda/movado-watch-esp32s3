@@ -14,10 +14,10 @@
 #define LONG_PRESS_US      460000LL
 #define TAP_MAX_DUR_US     340000LL
 #define TAP_MAX_TRAVEL_PX      18
-#define SWIPE_LIVE_X_PX        42
-#define SWIPE_LIVE_Y_PX        48
-#define SWIPE_FLICK_X_PX       28
-#define SWIPE_FLICK_Y_PX       34
+#define SWIPE_LIVE_X_PX        36
+#define SWIPE_LIVE_Y_PX        42
+#define SWIPE_FLICK_X_PX       24
+#define SWIPE_FLICK_Y_PX       30
 #define PEEK_DUR_US       3800000LL
 #define TOAST_DUR_US      2000000LL
 
@@ -213,7 +213,6 @@ watch_nav_action_t watch_nav_step(watch_nav_t *nav, watch_view_t *view,
         nav->touching = false;
         int dx = nav->last_x - nav->x0;
         int dy = nav->last_y - nav->y0;
-        int64_t dur_us = nav->last_seen_us - nav->down_us;
 
         if (view->drawer_open && !nav->gesture_consumed) {
             watch_drawer_btn_t hit = watch_drawer_hit(nav->last_x, nav->last_y);
@@ -241,32 +240,21 @@ watch_nav_action_t watch_nav_step(watch_nav_t *nav, watch_view_t *view,
                 act = WNAV_ACT_SWITCH_SLOT_3;
             }
         } else if (!nav->gesture_consumed) {
-            if (dy <= -SWIPE_FLICK_Y_PX && abs(dy) > (int)(abs(dx) * 1.2f)) {
+            if (dy <= -SWIPE_FLICK_Y_PX && abs(dy) > (int)(abs(dx) * 1.15f)) {
                 view->drawer_open = true;
                 view->drawer_pressed = WD_NONE;
                 view->show_peek = false;
                 view->show_finish_toast = false;
                 nav->drawer_dirty = true;
-            } else if (abs(dx) >= SWIPE_FLICK_X_PX && abs(dx) > (int)(abs(dy) * 1.2f)) {
+            } else if (abs(dx) >= SWIPE_FLICK_X_PX && abs(dx) > (int)(abs(dy) * 1.15f)) {
                 int dir = (dx < 0) ? 1 : (WATCH_FINISH_COUNT - 1);
                 view->finish = (watch_finish_t)((view->finish + dir) % WATCH_FINISH_COUNT);
                 view->show_peek = false;
                 view->show_finish_toast = true;
                 nav->toast_until_us = now_us + TOAST_DUR_US;
                 act = WNAV_ACT_PREFS_CHANGED;
-            } else if (!nav->suppress_tap_only &&
-                       nav->max_travel_px <= TAP_MAX_TRAVEL_PX &&
-                       dur_us <= TAP_MAX_DUR_US) {
-                // Strictly stationary quick tap -> toggle Date + Battery micro-peek!
-                view->show_finish_toast = false;
-                if (view->show_peek) {
-                    view->show_peek = false;
-                } else {
-                    view->show_peek = true;
-                    nav->peek_until_us = now_us + PEEK_DUR_US;
-                    act = WNAV_ACT_REFRESH_BATTERY;
-                }
             }
+            // Note: Tap-for-date intentionally disabled so touch gestures are 100% dedicated to clean swipes!
         }
         nav->suppress_tap_only = false;
         nav->last_activity_us = now_us;

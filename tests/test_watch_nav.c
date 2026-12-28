@@ -110,25 +110,19 @@ static void test_swipe_left_right_with_i2c_glitch_and_curve(void) {
     assert(!view.show_peek);
 }
 
-static void test_stationary_tap_vs_sloppy_drag(void) {
-    printf("5. Stationary quick tap toggles Date Peek; 25px sloppy drag does NOT trigger Date Peek\n");
+static void test_stationary_tap_does_not_interfere(void) {
+    printf("5. Stationary taps & sloppy drags never trigger Date Peek (100%% swipe-dedicated)\n");
     reset_env();
     assert(!view.show_peek);
-    // Clean quick tap (100ms, 4px jitter)
+    // Clean quick tap (100ms, 4px jitter) -> pure no-op
     assert(step(20, false, false, true,  230, 230) == WNAV_ACT_NONE);
     assert(step(60, false, false, true,  234, 228) == WNAV_ACT_NONE);
-    assert(step(80, false, false, false,   0,   0) == WNAV_ACT_REFRESH_BATTERY);
-    assert(view.show_peek);
-
-    // Second clean tap closes Date Peek
-    assert(step(20, false, false, true,  230, 230) == WNAV_ACT_NONE);
-    assert(step(40, false, false, true,  231, 230) == WNAV_ACT_NONE);
     assert(step(80, false, false, false,   0,   0) == WNAV_ACT_NONE);
     assert(!view.show_peek);
 
-    // Sloppy aborted 24px micro-drag (neither swipe nor tap) -> does NOT pop Date Peek
+    // Sloppy aborted 18px micro-drag -> no-op
     assert(step(20, false, false, true,  200, 200) == WNAV_ACT_NONE);
-    assert(step(30, false, false, true,  224, 215) == WNAV_ACT_NONE);
+    assert(step(30, false, false, true,  218, 212) == WNAV_ACT_NONE);
     assert(step(80, false, false, false,   0,   0) == WNAV_ACT_NONE);
     assert(!view.show_peek);
 }
@@ -181,7 +175,7 @@ int main(void) {
     test_both_buttons_long_hold_switches_ota();
     test_wake_with_boot_button_stays_open();
     test_swipe_left_right_with_i2c_glitch_and_curve();
-    test_stationary_tap_vs_sloppy_drag();
+    test_stationary_tap_does_not_interfere();
     test_wake_touch_tap_vs_swipe();
     test_drawer_swipe_up_and_swipe_down_and_buttons();
     printf("\nALL 7 MOVADO NAVIGATION & GESTURE SCENARIO TESTS PASSED!\n");
