@@ -358,12 +358,13 @@ static void draw_baked_signature(uint16_t *fb, int ox, int oy, const pbr_materia
 }
 
 // ============================================================================
-// 2. Iconic 12 o'clock Smooth Concave Mirror Museum Sun Dot
-//    Exact factory proportion: r = 31.5 px (13.6% of R), centered at cy - 176 px
-//    Smooth shallow concave hemisphere — NO heavy outer bevel ring!
+// 2. Iconic 12 o'clock Brushed-Satin Shallow Concave Museum Sun Dot
+//    Exact factory proportion (verified across both Movado references):
+//    r = 32.0 px (13.8% of R), centered at cy - 181 px (~19 px clean top gap)
+//    Shallow satin brushed metal disc — NO puffy marble/sphere highlight!
 // ============================================================================
 
-#define SUN_SPR_SZ 68
+#define SUN_SPR_SZ 70
 static uint16_t s_sun_spr[SUN_SPR_SZ * SUN_SPR_SZ];
 static bool     s_sun_valid = false;
 static int      s_sun_fin = -1;
@@ -398,7 +399,6 @@ static void draw_museum_sun_dot(uint16_t *fb, float cx, float cy, float rad,
         s_sun_ly = ly;
         s_sun_dim = dim;
 
-        float light_ang = atan2f(ly, lx) + 0.45f;
         float half = (float)SUN_SPR_SZ * 0.5f;
 
         for (int j = 0; j < SUN_SPR_SZ; j++) {
@@ -412,22 +412,24 @@ static void draw_museum_sun_dot(uint16_t *fb, float cx, float cy, float rad,
                     continue;
                 }
                 float u = clampf(d / rad, 0.0f, 1.0f);
-                // Smooth, continuous shallow concave spherical dish (no bulky lip bevel!)
-                // Upper inner wall tilts downward catching dark horizon; lower inner wall tilts upward catching studio light!
-                float slope = -0.72f * u;
+                // Ultra-shallow brushed-satin concave metal disc (NOT a round 3D marble!)
+                // Gentle -0.22 curvature gives broad, flat-coin horological satin reflection
+                float slope = -0.22f * u;
                 float inv_d = (d > 1e-4f) ? (1.0f / d) : 0.0f;
                 float nx = dx * inv_d * slope;
                 float ny = dy * inv_d * slope;
-                float nz = sqrtf(fmaxf(0.10f, 1.0f - nx * nx - ny * ny));
+                float nz = sqrtf(fmaxf(0.20f, 1.0f - nx * nx - ny * ny));
 
-                // Ultra-subtle satin radial sheen (no distracting heavy grooves)
-                float ang = atan2f(dy, dx);
-                float aniso = 0.14f * cosf(2.0f * (ang - light_ang)) * (0.25f + 0.75f * u);
+                // Fine vertical satin brushed-metal micro-grain (just like real Movado Museum disc!)
+                float grain = 0.038f * sinf(dx * 3.1f + 0.7f * sinf(dx * 1.3f))
+                            + 0.022f * sinf(dx * 5.7f);
+                // Broad gentle top-to-bottom studio falloff (tilts cleanly with wrist IMU!)
+                float band = 0.20f * ((dy / rad) * (0.65f - 0.5f * ly) + (dx / rad) * (0.35f * lx));
+                float aniso = grain + band;
 
-                // Whisper-thin 1px crisp machined outer rim edge (just enough to define the disc)
-                if (u > 0.94f) {
-                    float rim_w = (u - 0.94f) / 0.06f;
-                    aniso += rim_w * (fin_id == WATCH_FINISH_STEALTH ? 0.22f : 0.14f);
+                // Subtle 1px machined perimeter definition on ultra-dark Black Slate
+                if (fin_id == WATCH_FINISH_STEALTH && u > 0.93f) {
+                    aniso += ((u - 0.93f) / 0.07f) * 0.20f;
                 }
 
                 float lr, lg, lb;
@@ -782,8 +784,8 @@ void watch_dial_render(const watch_view_t *v, uint16_t *fb) {
         }
     }
 
-    // 3. The Iconic 12 o'clock Concave Mirror Museum Sun Dot (exact Movado Classic proportion!)
-    draw_museum_sun_dot(fb, cx, cy - 175.0f, 30.5f, m, (int)fin, lx, ly, v->eco_8col_active, dim);
+    // 3. The Iconic 12 o'clock Brushed-Satin Museum Sun Dot (exact 0.140 / 0.780 Movado ratio!)
+    draw_museum_sun_dot(fb, cx, cy - 181.0f, 32.0f, m, (int)fin, lx, ly, v->eco_8col_active, dim);
 
     // 4. Exact hand angles (clockwise from 12 o'clock)
     float sec_f  = v->awake ? ((float)v->sec + clampf(v->subsec, 0.0f, 0.999f)) : 0.0f;

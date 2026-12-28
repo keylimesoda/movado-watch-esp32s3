@@ -311,10 +311,11 @@ void app_main(void) {
     bool gesture_consumed = false;
     bool suppress_tap_only = false; // True for a wake touch: ignores stationary tap, STILL allows swipe!
 
-    // Button edge & BOOT+PWR chord tracking
+    // Button edge & BOOT+PWR chord tracking (clean lock-out until both release!)
     bool prev_boot = false, prev_pwr = false;
     int64_t chord_start_us = 0;
-    bool chord_consumed = false;
+    bool chord_seen = false;
+    bool chord_switched = false;
 
     // Smooth IMU light vector filter + drawer dirty flag
     float filt_lx = -0.40f, filt_ly = -0.35f;
@@ -331,20 +332,38 @@ void app_main(void) {
         bool pwr_dn  = watch_board_pwr_pressed();
 
         if (boot_dn && pwr_dn) {
-            if (chord_start_us == 0) chord_start_us = now_us;
-            if (!chord_consumed && (now_us - chord_start_us) > 200000LL) {
-                chord_consumed = true;
+            if (!chord_seen) {
+                chord_seen = true;
+                chord_start_us = now_us;
+            }
+            if (!chord_switched && (now_us - chord_start_us) > 280000LL) {
+                // Holding both buttons >= 280ms -> cycle directly to next OTA app!
+                chord_switched = true;
                 watch_board_switch_next_app();
             }
+        } else if (chord_seen) {
+            // One or both buttons released after a chord: wait until BOTH are up,
+            // then toggle the menu ONCE (never pop ON then immediately OFF!)
+            if (!boot_dn && !pwr_dn) {
+                if (!chord_switched) {
+                    s_view.drawer_open = !s_view.drawer_open;
+                    s_view.drawer_pressed = WD_NONE;
+                    drawer_dirty = true;
+                    last_activity_us = now_us;
+                }
+                chord_seen = false;
+                chord_switched = false;
+                chord_start_us = 0;
+            }
         } else {
-            if (prev_boot && !boot_dn && !chord_consumed) {
-                // Short BOOT press: toggle Control & App Switcher drawer
+            if (prev_boot && !boot_dn) {
+                // Short BOOT press alone: toggle Control & App Switcher drawer
                 s_view.drawer_open = !s_view.drawer_open;
                 s_view.drawer_pressed = WD_NONE;
                 drawer_dirty = true;
                 last_activity_us = now_us;
             }
-            if (prev_pwr && !pwr_dn && !chord_consumed) {
+            if (prev_pwr && !pwr_dn) {
                 if (s_view.drawer_open) {
                     s_view.drawer_open = false;
                     drawer_dirty = true;
@@ -362,10 +381,6 @@ void app_main(void) {
                     prev_pwr = watch_board_pwr_pressed();
                     continue;
                 }
-            }
-            if (!boot_dn && !pwr_dn) {
-                chord_start_us = 0;
-                chord_consumed = false;
             }
         }
         prev_boot = boot_dn;

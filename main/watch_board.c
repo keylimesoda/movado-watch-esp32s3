@@ -112,12 +112,11 @@ void watch_board_disp_sleep(bool sleep_in) {
     }
 }
 
-// ------------------------------------------------------------------ Touch
+// ------------------------------------------------------------------ Touch (CST9217 Non-Resetting Driver)
 static esp_lcd_touch_handle_t s_touch;
-static volatile bool s_touch_irq = true;
+static volatile bool s_touch_irq = false;
 static bool s_touch_down = false;
 static int s_last_tx = 0, s_last_ty = 0;
-static int64_t s_touch_last_poll = 0;
 static int64_t s_touch_valid_us = 0;
 
 static void IRAM_ATTR touch_isr(void *arg) {
@@ -125,13 +124,46 @@ static void IRAM_ATTR touch_isr(void *arg) {
     s_touch_irq = true;
 }
 
+// Non-resetting CST9217 packet reader: Waveshare's stock driver hard-resets the
+// touch chip on any busy I2C NACK, which broke the start of swipes! This clean
+// reader matches Playground's proven driver and NEVER hard-resets mid-gesture.
+static esp_err_t cst9217_read_safe(esp_lcd_touch_handle_t tp) {
+    uint8_t data[15] = {0};
+    uint8_t reg_lo = 0x00;
+    esp_err_t ret = esp_lcd_panel_io_tx_param(tp->io, 0xD0, &reg_lo, 1);
+    if (ret != ESP_OK) return ret;
+    ret = esp_lcd_panel_io_rx_param(tp->io, -1, data, sizeof(data));
+    if (ret != ESP_OK) return ret;
+    if (data[6] != 0xAB) return ESP_ERR_INVALID_RESPONSE;
+
+    // Acknowledge read to CST9217 so INT releases cleanly
+    uint8_t ack = 0xAB;
+    esp_lcd_panel_io_tx_param(tp->io, 0xD0, &ack, 1);
+
+    uint8_t pts = data[5] & 0x7F;
+    if (pts > 1) pts = 1;
+
+    portENTER_CRITICAL(&tp->data.lock);
+    tp->data.points = 0;
+    if (pts > 0 && (data[0] & 0x0F) == 0x06) {
+        tp->data.coords[0].x = (uint16_t)(((uint16_t)data[1] << 4) | (data[3] >> 4));
+        tp->data.coords[0].y = (uint16_t)(((uint16_t)data[2] << 4) | (data[3] & 0x0F));
+        tp->data.coords[0].strength = data[4];
+        tp->data.points = 1;
+    }
+    portEXIT_CRITICAL(&tp->data.lock);
+    return ESP_OK;
+}
+
 void watch_board_poll_touch(watch_touch_t *out) {
     out->touching = false;
     if (!s_touch) return;
     int64_t now = esp_timer_get_time();
-    if (s_touch_irq || s_touch_down || (now - s_touch_last_poll) > 12000) {
+    // Only hit I2C when INT actually fired or while a finger is actively held down
+    // (also check raw INT low level in case an edge happened during display DMA!)
+    bool int_active = (gpio_get_level(PIN_TP_INT) == 0);
+    if (s_touch_irq || int_active || s_touch_down) {
         s_touch_irq = false;
-        s_touch_last_poll = now;
         if (esp_lcd_touch_read_data(s_touch) == ESP_OK) {
             esp_lcd_touch_point_data_t pt;
             uint8_t n = 0;
@@ -144,7 +176,6 @@ void watch_board_poll_touch(watch_touch_t *out) {
                 s_touch_down = false;
             }
         } else if (s_touch_down && (now - s_touch_valid_us) > 90000) {
-            // Only drop cached touch after 90ms of consecutive I2C errors
             s_touch_down = false;
         }
     }
@@ -444,6 +475,7 @@ esp_err_t watch_board_init(void) {
             .flags = {.swap_xy = 0, .mirror_x = 1, .mirror_y = 1},
         };
         if (esp_lcd_touch_new_i2c_cst9217(tp_io, &tp_cfg, &s_touch) == ESP_OK) {
+            s_touch->read_data = cst9217_read_safe;
             esp_err_t e = gpio_install_isr_service(0);
             if (e == ESP_OK || e == ESP_ERR_INVALID_STATE) {
                 gpio_set_intr_type(PIN_TP_INT, GPIO_INTR_NEGEDGE);
